@@ -1,6 +1,7 @@
 package com.exemple.activity.model;
 
-import com.exemple.activity.dto.ActivityResponse;
+import com.exemple.activity.dto.ActivityResponseExternal;
+import com.exemple.activity.dto.ActivityResponseInternal;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -36,5 +37,6 @@ public class ActivityLog {
     // ✏️ Campos específicos por tipo de operação
     private Object payload;                // Dados do cadastro enviados (POST/PUT)
     private Integer totalRecordsConsulted; // Quantidade de registros (GET)
-    private List<ActivityResponse> activities; // Lista de resultados (GET)
+    private List<ActivityResponseExternal> activities; // Lista de resultados (GET)
+    private List<ActivityResponseInternal> activitiesInternal; // Lista de resultados (GET)
 }

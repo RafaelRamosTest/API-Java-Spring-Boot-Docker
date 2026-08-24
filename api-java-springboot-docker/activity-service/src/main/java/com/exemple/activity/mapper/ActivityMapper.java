@@ -1,14 +1,13 @@
 package com.exemple.activity.mapper;
 
-import com.exemple.activity.dto.ActivityCreateRequest;
-import com.exemple.activity.dto.ActivityEvent;
-import com.exemple.activity.dto.ActivityUpdateRequest;
+import com.exemple.activity.dto.*;
 import com.exemple.activity.model.Activity;
 import com.exemple.activity.model.ActivityLog;
 import io.hypersistence.tsid.TSID;
 import org.mapstruct.*;
 
 import java.time.Instant;
+import java.util.List;
 
 // Indica ao MapStruct que é uma interface de mapeamento e faz o Spring gerenciá-la como Bean (@Component), além de importar as classes Instant, ActivityEvent e TSID para uso nas expressões Java.
 @Mapper(componentModel = "spring", imports = {Instant.class, ActivityEvent.class, TSID.class})
@@ -70,4 +69,21 @@ public interface ActivityMapper {
     @Mapping(target = "timestampUpdate", expression = "java(Instant.now())")
     // Aplica as alterações enviadas no DTO diretamente sobre uma instância já existente da entidade Activity (@MappingTarget).
     void updateEntityFromDto(ActivityEvent event, ActivityUpdateRequest dto, @MappingTarget Activity entity);
+
+    // Mapeia uma única entidade Activity para ActivityResponse
+    @Mapping(target = "id", source = "id")
+    @Mapping(target = "title", source = "title")
+    @Mapping(target = "completed", source = "completed")
+    ActivityResponseExternal toActivityResponse(Activity activity);
+    // O MapStruct gera automaticamente a iteração da lista usando o méto-do de conversão individual acima
+    List<ActivityResponseExternal> toActivityResponseList(List<Activity> activities);
+
+    // 🔴 Mapeamento exclusivo para o modelo do seu MongoDB local
+    @Mapping(target = "id", source = "id")
+    @Mapping(target = "title", source = "title")
+    @Mapping(target = "completed", source = "completed")
+    @Mapping(target = "createDate", source = "timestamp")
+    @Mapping(target = "updateDate", source = "timestampUpdate")
+    ActivityResponseInternal toActivityResponseInternal(Activity activity);
+    List<ActivityResponseInternal> toActivityResponseInternalList(List<Activity> activities);
 }

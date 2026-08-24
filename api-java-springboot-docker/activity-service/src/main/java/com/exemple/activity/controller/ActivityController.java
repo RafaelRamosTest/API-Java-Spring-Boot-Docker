@@ -2,7 +2,8 @@
 package com.exemple.activity.controller;
 
 import com.exemple.activity.dto.ActivityCreateRequest;
-import com.exemple.activity.dto.ActivityResponse;
+import com.exemple.activity.dto.ActivityResponseExternal;
+import com.exemple.activity.dto.ActivityResponseInternal;
 import com.exemple.activity.dto.ActivityUpdateRequest;
 import com.exemple.activity.service.ActivityService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -23,12 +24,21 @@ public class ActivityController {
     }
 
     @GetMapping
-    public List<ActivityResponse> getActivities(
+    public List<ActivityResponseExternal> getActivities(
             @AuthenticationPrincipal Jwt jwt,
             HttpServletRequest request) {
         String userId = jwt.getSubject(); // Captura o ID do usuário logado
         String route = request.getMethod() + " " + request.getRequestURI(); // Pega o méto-do e o caminho real chamado (ex: "GET /activities")
-        return activityService.listAllActivitiesAndLog(userId, route);
+        return activityService.listAllActivitiesExternal(userId, route);
+    }
+
+    @GetMapping("/all")
+    public List<ActivityResponseInternal> getAllActivities(
+            @AuthenticationPrincipal Jwt jwt,
+            HttpServletRequest request) {
+        String userId = jwt.getSubject(); // Captura o ID do usuário logado
+        String route = request.getMethod() + " " + request.getRequestURI(); // Pega o méto-do e o caminho real chamado (ex: "GET /activities")
+        return activityService.listAllActivitiesInternal(userId, route);
     }
 
     @PostMapping("/create")
