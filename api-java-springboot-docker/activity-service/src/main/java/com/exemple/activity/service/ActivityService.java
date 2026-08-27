@@ -4,18 +4,20 @@ package com.exemple.activity.service;
 import com.exemple.activity.dto.*;
 import com.exemple.activity.enums.KafkaConfigEnum;
 import com.exemple.activity.mapper.ActivityMapper;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.exemple.activity.model.Activity;
+import com.exemple.activity.model.ActivityLog;
+import com.exemple.activity.repository.ActivityRepository;
+import com.exemple.activity.repository.ActivityLogRepository;
+import com.exemple.activity.service.AuditLogPublisher;
 import io.hypersistence.tsid.TSID;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
-import com.exemple.activity.model.Activity;
-import com.exemple.activity.model.ActivityLog;
-import com.exemple.activity.repository.ActivityRepository;
-import com.exemple.activity.repository.ActivityLogRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+
 
 import java.time.Instant;
 import java.util.Arrays;
@@ -29,15 +31,17 @@ public class ActivityService {
     private final RestTemplate restTemplate = new RestTemplate();
     private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
     private final ActivityMapper activityMapper;
+    private final AuditLogPublisher auditLogPublisher;
 
     private final ActivityProducer activityProducer;
     private final ActivityRepository activityRepository;
     private final ActivityLogRepository activityLogRepository; // Novo repositório injetado
 
-    public ActivityService(ActivityMapper activityMapper, ActivityProducer activityProducer,
+    public ActivityService(ActivityMapper activityMapper, AuditLogPublisher auditLogPublisher, ActivityProducer activityProducer,
                            ActivityRepository activityRepository,
                            ActivityLogRepository activityLogRepository) {
         this.activityMapper = activityMapper;
+        this.auditLogPublisher = auditLogPublisher;
         this.activityProducer = activityProducer;
         this.activityRepository = activityRepository;
         this.activityLogRepository = activityLogRepository;
@@ -53,32 +57,10 @@ public class ActivityService {
             ActivityResponseExternal[] body = responseEntity.getBody();
             List<ActivityResponseExternal> activities = body != null ? Arrays.asList(body) : Collections.emptyList();
 
-            // 2. Gera ID único para este log de auditoria (TSID)
-            String logId = String.valueOf(io.hypersistence.tsid.TSID.fast().toLong());
-
             // 3. Monta o Log de SUCESSO
-            ActivityLog successLog = ActivityLog.builder()
-                    .id(logId)
-                    .eventType("READ")
-                    .userId(userId)
-                    .route(route)
-                    .timestamp(Instant.now())
-                    .totalRecordsConsulted(activities.size())
-                    .activities(activities)
-                    .statusCode(httpStatus)
-                    .status("SUCCESS")
-                    .build();
+            auditLogPublisher.publishSuccessExternal(userId, route, activities.size(), activities);
 
-            // 4. Monta e envia o evento de SUCESSO usando publishEvent
-            ActivityEvent event = ActivityEvent.builder()
-                    .id(logId)
-                    .eventType(ActivityEvent.EventType.READ)
-                    .userId(userId)
-                    .payload(successLog)
-                    .build();
-
-            activityProducer.publishEvent(KafkaConfigEnum.LOGS, event);
-
+            System.out.println("✅ Consulta de atividades realizada com sucesso. Total: " + activities.size());
             return activities;
 
         } catch (HttpStatusCodeException e) {
@@ -114,8 +96,8 @@ public class ActivityService {
         } catch (Exception e) {
             // 6. Captura falhas de infraestrutura/conexão (Timeout, DNS, etc.)
             System.err.println("❌ Erro de conexão/infraestrutura: " + e.getMessage());
-
-            String logId = String.valueOf(io.hypersistence.tsid.TSID.fast().toLong());
+            auditLogPublisher.publishErrorLog(e, userId, route, "Falha na consulta ao banco");
+            /*String logId = String.valueOf(io.hypersistence.tsid.TSID.fast().toLong());
 
             ActivityLog errorLog = ActivityLog.builder()
                     .id(logId)
@@ -137,7 +119,7 @@ public class ActivityService {
                     .payload(errorLog)
                     .build();
 
-            activityProducer.publishEvent(KafkaConfigEnum.LOGS, errorEvent);
+            activityProducer.publishEvent(KafkaConfigEnum.LOGS, errorEvent);*/
             throw e;
         }
     }
@@ -153,39 +135,47 @@ public class ActivityService {
             List<ActivityResponseInternal> responseList = activityMapper.toActivityResponseInternalList(entities);
 
             // 3. Monta o Log de SUCESSO com metadados e o total de registros consultados
+            auditLogPublisher.publishSuccessInternal(userId, route, responseList.size(), responseList);
+
+            System.out.println("✅ Consulta de atividades realizada com sucesso. Total: " + responseList.size());
+            return responseList;
+
+        } catch (HttpStatusCodeException e) {
+            // 5. Captura erros HTTP da API externa (ex: 400, 404, 500)
+            int httpStatus = e.getStatusCode().value();
+            System.err.println("❌ Erro HTTP " + httpStatus + " da API externa: " + e.getMessage());
+
             String logId = String.valueOf(io.hypersistence.tsid.TSID.fast().toLong());
 
-            ActivityLog successLog = ActivityLog.builder()
+            ActivityLog errorLog = ActivityLog.builder()
                     .id(logId)
                     .eventType("READ")
                     .userId(userId)
                     .route(route)
                     .timestamp(Instant.now())
-                    .statusCode(200)
-                    .status("SUCCESS")
-                    .totalRecordsConsulted(responseList.size())
-                    .activitiesInternal(responseList)
+                    .statusCode(httpStatus)
+                    .status("ERROR")
+                    .totalRecordsConsulted(0)
+                    .activities(Collections.emptyList())
+                    .errorMessage(e.getResponseBodyAsString().isEmpty() ? e.getMessage() : e.getResponseBodyAsString())
                     .build();
 
-            // 4. Monta o evento do Kafka direcionado ao tópico LOGS
-            ActivityEvent logEvent = ActivityEvent.builder()
+            ActivityEvent errorEvent = ActivityEvent.builder()
                     .id(logId)
                     .eventType(ActivityEvent.EventType.READ)
                     .userId(userId)
-                    .payload(successLog)
+                    .payload(errorLog)
                     .build();
 
-            // 5. Envia para o tópico de LOGS
-            activityProducer.publishEvent(KafkaConfigEnum.LOGS, logEvent);
-
-            System.out.println("✅ Consulta de atividades realizada com sucesso. Total: " + responseList.size());
-            return responseList;
+            activityProducer.publishEvent(KafkaConfigEnum.LOGS, errorEvent);
+            throw e;
 
         } catch (Exception e) {
             System.err.println("❌ Erro ao consultar atividades no MongoDB: " + e.getMessage());
 
             // 6. Monta e envia o Log de ERRO em caso de falha no banco de dados
-            String logId = String.valueOf(io.hypersistence.tsid.TSID.fast().toLong());
+            auditLogPublisher.publishErrorLog(e, userId, route, "Falha na consulta ao banco");
+            /*String logId = String.valueOf(io.hypersistence.tsid.TSID.fast().toLong());
 
             ActivityLog errorLog = ActivityLog.builder()
                     .id(logId)
@@ -207,7 +197,7 @@ public class ActivityService {
                     .payload(errorLog)
                     .build();
 
-            activityProducer.publishEvent(KafkaConfigEnum.LOGS, errorEvent);
+            activityProducer.publishEvent(KafkaConfigEnum.LOGS, errorEvent);*/
 
             throw new RuntimeException("Erro ao buscar atividades no banco de dados", e);
         }
