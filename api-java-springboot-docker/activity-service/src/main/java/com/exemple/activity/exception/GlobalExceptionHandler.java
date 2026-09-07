@@ -3,7 +3,7 @@ package com.exemple.activity.exception;
 import com.exemple.activity.dto.ActivityEvent;
 import com.exemple.activity.enums.KafkaConfigEnum;
 import com.exemple.activity.model.ActivityLog;
-import com.exemple.activity.service.ActivityProducer;
+import com.exemple.activity.producer.ActivityProducer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;

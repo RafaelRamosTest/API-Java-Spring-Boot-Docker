@@ -1,5 +1,5 @@
 
-package com.exemple.activity.service;
+package com.exemple.activity.producer;
 
 import com.exemple.activity.dto.ActivityEvent;
 import com.exemple.activity.enums.KafkaConfigEnum;

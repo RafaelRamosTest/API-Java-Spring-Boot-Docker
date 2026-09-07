@@ -1,5 +1,5 @@
 
-package com.exemple.activity.service;
+package com.exemple.activity.consumer;
 
 import com.exemple.activity.dto.ActivityCreateRequest;
 import com.exemple.activity.dto.ActivityEvent;
@@ -7,6 +7,7 @@ import com.exemple.activity.dto.ActivityUpdateRequest;
 import com.exemple.activity.mapper.ActivityMapper;
 import com.exemple.activity.model.Activity;
 import com.exemple.activity.model.ActivityLog;
+import com.exemple.activity.service.ActivityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.kafka.annotation.KafkaListener;
@@ -98,7 +99,7 @@ public class ActivityConsumer {
             // 4. Salva no MongoDB
             activityService.saveLogKafka(log);
 
-            System.out.println("✅ Log de consulta salvo no MongoDB com sucesso.");
+            System.out.println("✅ Log salvo no activity_log com sucesso.");
         } catch (Exception e) {
             System.err.println("❌ Erro no processamento do Log no Kafka: " + e.getMessage());
             e.printStackTrace();
