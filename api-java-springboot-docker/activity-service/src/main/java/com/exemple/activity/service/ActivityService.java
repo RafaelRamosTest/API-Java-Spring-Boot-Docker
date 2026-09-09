@@ -54,36 +54,15 @@ public class ActivityService {
             return activities;
 
         } catch (HttpStatusCodeException e) {
-            int httpStatus = e.getStatusCode().value();
-            System.err.println("❌ Erro HTTP " + httpStatus + " da API externa: " + e.getMessage());
+            System.err.println("❌ Erro HTTP " + e.getStatusCode().value() + " da API externa: " + e.getMessage());
 
-            String logId = String.valueOf(io.hypersistence.tsid.TSID.fast().toLong());
+            auditLogPublisher.publishHttpErrorLog(e, userId, route);
 
-            ActivityLog errorLog = ActivityLog.builder()
-                    .id(logId)
-                    .eventType("READ")
-                    .userId(userId)
-                    .route(route)
-                    .timestamp(Instant.now())
-                    .statusCode(httpStatus)
-                    .status("ERROR")
-                    .totalRecordsConsulted(0)
-                    .activities(Collections.emptyList())
-                    .errorMessage(e.getResponseBodyAsString().isEmpty() ? e.getMessage() : e.getResponseBodyAsString())
-                    .build();
-
-            ActivityEvent errorEvent = ActivityEvent.builder()
-                    .id(logId)
-                    .eventType(ActivityEvent.EventType.READ)
-                    .userId(userId)
-                    .payload(errorLog)
-                    .build();
-
-            activityProducer.publishEvent(KafkaConfigEnum.LOGS, errorEvent);
             throw e;
 
         } catch (Exception e) {
             System.err.println("❌ Erro de conexão/infraestrutura: " + e.getMessage());
+
             auditLogPublisher.publishErrorLog(e, userId, route, "Falha na consulta ao banco");
 
             throw e;
@@ -104,32 +83,10 @@ public class ActivityService {
             return responseList;
 
         } catch (HttpStatusCodeException e) {
-            int httpStatus = e.getStatusCode().value();
-            System.err.println("❌ Erro HTTP " + httpStatus + " da API externa: " + e.getMessage());
+            System.err.println("❌ Erro HTTP " + e.getStatusCode().value() + " da API externa: " + e.getMessage());
 
-            String logId = String.valueOf(io.hypersistence.tsid.TSID.fast().toLong());
+            auditLogPublisher.publishHttpErrorLog(e, userId, route);
 
-            ActivityLog errorLog = ActivityLog.builder()
-                    .id(logId)
-                    .eventType("READ")
-                    .userId(userId)
-                    .route(route)
-                    .timestamp(Instant.now())
-                    .statusCode(httpStatus)
-                    .status("ERROR")
-                    .totalRecordsConsulted(0)
-                    .activities(Collections.emptyList())
-                    .errorMessage(e.getResponseBodyAsString().isEmpty() ? e.getMessage() : e.getResponseBodyAsString())
-                    .build();
-
-            ActivityEvent errorEvent = ActivityEvent.builder()
-                    .id(logId)
-                    .eventType(ActivityEvent.EventType.READ)
-                    .userId(userId)
-                    .payload(errorLog)
-                    .build();
-
-            activityProducer.publishEvent(KafkaConfigEnum.LOGS, errorEvent);
             throw e;
 
         } catch (Exception e) {

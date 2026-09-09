@@ -22,33 +22,34 @@ public class AuditLogPublisher {
     }
 
     // 🟢 Log de Sucesso
-    public void publishSuccessLogCreate(String userId, String route, ActivityCreateRequest activity) {
+    public void publishSuccessLogCreate(String userId, String route, ActivityCreateRequest activityCreateRequest) {
         String logId = String.valueOf(TSID.fast().toLong());
 
         ActivityLog successLog = ActivityLog.builder()
                 .id(logId)
-                .activityId(activity.id())
+                .activityId(activityCreateRequest.id())
                 .eventType("CREATE")
                 .userId(userId)
                 .route(route)
                 .timestamp(Instant.now())
                 .statusCode(200)
                 .status("SUCCESS")
-                .payload(activity)
+                .payload(activityCreateRequest)
                 .build();
 
-        ActivityEvent logEvent = ActivityEvent.builder()
+        publishEvent(logId, successLog, ActivityEvent.EventType.CREATE);
+        /*ActivityEvent logEvent = ActivityEvent.builder()
                 .id(logId)
                 .eventType(ActivityEvent.EventType.CREATE)
                 .userId(userId)
                 .payload(successLog)
                 .build();
 
-        activityProducer.publishEvent(KafkaConfigEnum.LOGS, logEvent);
-        System.out.println("✅ Cadastro publicado nos tópicos do Kafka com ID: " + activity.id());
+        activityProducer.publishEvent(KafkaConfigEnum.LOGS, logEvent);*/
+        System.out.println("✅ Cadastro publicado nos tópicos do Kafka com ID: " + activityCreateRequest.id());
     }
 
-    public void publishSuccessLogUpdate(String userId, String route, String activityId, ActivityUpdateRequest request) {
+    public void publishSuccessLogUpdate(String userId, String route, String activityId, ActivityUpdateRequest activityUpdateRequest) {
         String logId = String.valueOf(TSID.fast().toLong());
 
         ActivityLog successLog = ActivityLog.builder()
@@ -60,17 +61,18 @@ public class AuditLogPublisher {
                 .timestamp(Instant.now())
                 .statusCode(200)
                 .status("SUCCESS")
-                .payload(request)
+                .payload(activityUpdateRequest)
                 .build();
 
-        ActivityEvent logEvent = ActivityEvent.builder()
+        publishEvent(logId, successLog, ActivityEvent.EventType.UPDATE);
+        /*ActivityEvent logEvent = ActivityEvent.builder()
                 .id(logId)
                 .eventType(ActivityEvent.EventType.UPDATE)
                 .userId(userId)
                 .payload(successLog)
                 .build();
 
-        activityProducer.publishEvent(KafkaConfigEnum.LOGS, logEvent);
+        activityProducer.publishEvent(KafkaConfigEnum.LOGS, logEvent);*/
         System.out.println("✅ UPDATE enviado com sucesso para os tópicos ATIVIDADES e LOGS | ID: " + activityId);
     }
 
@@ -89,7 +91,7 @@ public class AuditLogPublisher {
                 .activities(activities)
                 .build();
 
-        publishEvent(logId, successLog);
+        publishEvent(logId, successLog, ActivityEvent.EventType.READ);
     }
 
     public void publishSuccessInternal(String userId, String route, int totalRecords, List<ActivityResponseInternal> activities) {
@@ -107,7 +109,7 @@ public class AuditLogPublisher {
                 .activitiesInternal(activities)
                 .build();
 
-        publishEvent(logId, successLog);
+        publishEvent(logId, successLog, ActivityEvent.EventType.READ);
     }
 
     // 🔴 Log de Erro Unificado
@@ -139,13 +141,32 @@ public class AuditLogPublisher {
                 .errorMessage(errorMessage)
                 .build();
 
-        publishEvent(logId, errorLog);
+        publishEvent(logId, errorLog, ActivityEvent.EventType.READ);
     }
 
-    private void publishEvent(String logId, ActivityLog log) {
+    public void publishHttpErrorLog(HttpStatusCodeException e, String userId, String route) {
+        String logId = String.valueOf(io.hypersistence.tsid.TSID.fast().toLong());
+
+        ActivityLog errorLog = ActivityLog.builder()
+                .id(logId)
+                .eventType("READ")
+                .userId(userId)
+                .route(route)
+                .timestamp(Instant.now())
+                .statusCode(e.getStatusCode().value())
+                .status("ERROR")
+                .totalRecordsConsulted(0)
+                .activities(Collections.emptyList())
+                .errorMessage(e.getResponseBodyAsString().isEmpty() ? e.getMessage() : e.getResponseBodyAsString())
+                .build();
+
+        publishEvent(logId, errorLog, ActivityEvent.EventType.READ);
+    }
+
+    private void publishEvent(String logId, ActivityLog log, ActivityEvent.EventType eventType) {
         ActivityEvent event = ActivityEvent.builder()
                 .id(logId)
-                .eventType(ActivityEvent.EventType.READ)
+                .eventType(eventType)
                 .userId(log.getUserId())
                 .payload(log)
                 .build();
