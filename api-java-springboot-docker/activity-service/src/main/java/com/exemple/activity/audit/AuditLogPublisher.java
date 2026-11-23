@@ -38,14 +38,6 @@ public class AuditLogPublisher {
                 .build();
 
         publishEvent(logId, successLog, ActivityEvent.EventType.CREATE);
-        /*ActivityEvent logEvent = ActivityEvent.builder()
-                .id(logId)
-                .eventType(ActivityEvent.EventType.CREATE)
-                .userId(userId)
-                .payload(successLog)
-                .build();
-
-        activityProducer.publishEvent(KafkaConfigEnum.LOGS, logEvent);*/
         System.out.println("✅ Cadastro publicado nos tópicos do Kafka com ID: " + activityCreateRequest.id());
     }
 
@@ -65,14 +57,6 @@ public class AuditLogPublisher {
                 .build();
 
         publishEvent(logId, successLog, ActivityEvent.EventType.UPDATE);
-        /*ActivityEvent logEvent = ActivityEvent.builder()
-                .id(logId)
-                .eventType(ActivityEvent.EventType.UPDATE)
-                .userId(userId)
-                .payload(successLog)
-                .build();
-
-        activityProducer.publishEvent(KafkaConfigEnum.LOGS, logEvent);*/
         System.out.println("✅ UPDATE enviado com sucesso para os tópicos ATIVIDADES e LOGS | ID: " + activityId);
     }
 
