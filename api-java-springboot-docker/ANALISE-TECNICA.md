@@ -79,13 +79,26 @@ Esta análise cobre as classes Java do serviço e as configurações diretamente
 
 ### 1. Credenciais e autenticação
 
-As credenciais do Auth0 devem existir somente em variáveis de ambiente ou em um gerenciador de segredos, nunca em arquivos versionados. O Compose pode receber os valores de um `.env` local ignorado pelo Git, usando `.env.example` apenas como modelo sem segredos. Se valores reais já foram versionados ou compartilhados, revogue-os e gere novos no Auth0; removê-los do estado atual não apaga o histórico Git.
+Mantenha as credenciais do Auth0 fora dos arquivos versionados. Para executar com Docker Compose, copie
+`.env.example` para `.env` na raiz do projeto e preencha os valores reais; o `.env` é ignorado pelo Git.
+O arquivo `.env.example` deve conter somente nomes de variáveis e valores demonstrativos, nunca segredos.
+Ao executar a aplicação diretamente pela IDE ou pelo Maven, configure as mesmas variáveis no ambiente
+do processo, pois o Spring Boot não carrega `.env` automaticamente. Se credenciais reais já foram
+versionadas ou compartilhadas, revogue-as e gere novas no Auth0; removê-las dos arquivos atuais não
+apaga o histórico do Git.
 
-O endpoint `/auth/token` está liberado sem autenticação e devolve um token de máquina do Auth0. Isso pode permitir que qualquer chamador obtenha credenciais para a API. Evite expor esse fluxo publicamente; se for necessário, restrinja rigorosamente quem pode invocá-lo e não devolva tokens de client credentials a clientes não confiáveis.
+O endpoint `/auth/token` está liberado sem autenticação e devolve um token de máquina do Auth0. Isso pode
+permitir que qualquer chamador obtenha credenciais para a API. Evite expor esse fluxo publicamente; se for
+necessário, restrinja rigorosamente quem pode invocá-lo e não devolva tokens de client credentials a
+clientes não confiáveis.
 
-`Auth0Config` e `Auth0ClientService` implementam solicitações de token por caminhos distintos. Além da duplicidade, a chamada durante a inicialização pode falhar e impedir o início da aplicação, mesmo que o bean não seja usado. Mantenha uma única estratégia e solicite tokens no momento apropriado.
+`Auth0Config` e `Auth0ClientService` implementam solicitações de token por caminhos distintos. Além da
+duplicidade, a chamada durante a inicialização pode falhar e impedir o início da aplicação, mesmo que o
+bean não seja usado. Mantenha uma única estratégia e solicite tokens no momento apropriado.
 
-`JwtUtil` contém uma chave fixa no código e parece ser legado. Se ainda estiver em uso, a chave precisa ser externa e forte; se não estiver, remova a classe e suas dependências associadas após confirmar que não há consumidores.
+`JwtUtil` contém uma chave fixa no código e parece ser legado. Se ainda estiver em uso, a chave precisa
+ser externa e forte; se não estiver, remova a classe e suas dependências associadas após confirmar que
+não há consumidores.
 
 ### 2. Tipos e identidade das atividades
 
