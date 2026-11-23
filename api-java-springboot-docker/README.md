@@ -15,6 +15,22 @@ Uma API robusta desenvolvida em Java com Spring Boot utilizando arquitetura orie
 
 ---
 
+## Configuração do Auth0
+
+Não mantenha credenciais reais em arquivos versionados. Para executar com Docker Compose, copie o modelo para `.env` na raiz do projeto e preencha as quatro variáveis com os dados do seu tenant:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Edite `.env` e preencha `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, `AUTH0_CLIENT_SECRET` e `AUTH0_AUDIENCE`. O arquivo `.env` é ignorado pelo Git, enquanto `.env.example` contém apenas as variáveis esperadas. O Compose interrompe a inicialização se alguma delas estiver vazia.
+
+Ao executar a aplicação diretamente pela IDE ou pelo Maven, o Spring Boot não carrega `.env` automaticamente. Configure as mesmas quatro variáveis no ambiente de execução da IDE ou no terminal antes de iniciar a aplicação. Não compartilhe nem versione o `.env`.
+
+Se credenciais reais já foram versionadas ou compartilhadas, revogue-as e gere novas no Auth0. Removê-las dos arquivos atuais não apaga versões anteriores do histórico Git.
+
+---
+
 ## 📐 Arquitetura e Fluxo de Dados
 
 A arquitetura do projeto divide-se em dois fluxos principais monitorados, ambos blindados pela camada de filtros do Spring Security e centralizados pelo uso de **Enums de Configuração** para isolar as Strings de infraestrutura das regras de negócio.

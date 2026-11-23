@@ -44,3 +44,6 @@ Thumbs.db
 # Arquivos de configuração locais (separar configs sensíveis)
 application-local.properties
 application-local.yml
+.env
+.env.*
+!.env.example

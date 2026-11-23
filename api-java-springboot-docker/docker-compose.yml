@@ -56,21 +56,19 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: docker
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SERVER_PORT: 8080
 
       # --- NOVAS CONFIGURAÇÕES ADICIONADAS ---
       SPRING_DATA_MONGODB_URI: mongodb://host.docker.internal:27017/activity_db #mongodb://mongodb:27017/activity_db
-      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: https://dev-y3883jpsf8nhsfif.us.auth0.com/
       # ----------------------------------------
 
       # Forçamos o parâmetro direto na JVM do Spring Boot
       JAVA_TOOL_OPTIONS: "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005 -Dserver.max-http-header-size=200000"
 
-      AUTH0_DOMAIN: dev-y3883jpsf8nhsfif.us.auth0.com
-      AUTH0_CLIENT_ID: MfiTcKO9mWh9UPRGSMnWKyZfJj0ED4xv
-      AUTH0_CLIENTID: MfiTcKO9mWh9UPRGSMnWKyZfJj0ED4xv
-      AUTH0_CLIENT_SECRET: gYeIdioXXxgin12EruYySrkpylzaWflpTxWM4qKXyPkfYF2G87eAuPHPvXzqbd_8
-      AUTH0_CLIENTSECRET: gYeIdioXXxgin12EruYySrkpylzaWflpTxWM4qKXyPkfYF2G87eAuPHPvXzqbd_8
-      AUTH0_AUDIENCE: https://auth-java-springboot-docker.com/api/
+      AUTH0_DOMAIN: ${AUTH0_DOMAIN:?Defina AUTH0_DOMAIN no arquivo .env ou no ambiente}
+      AUTH0_CLIENT_ID: ${AUTH0_CLIENT_ID:?Defina AUTH0_CLIENT_ID no arquivo .env ou no ambiente}
+      AUTH0_CLIENT_SECRET: ${AUTH0_CLIENT_SECRET:?Defina AUTH0_CLIENT_SECRET no arquivo .env ou no ambiente}
+      AUTH0_AUDIENCE: ${AUTH0_AUDIENCE:?Defina AUTH0_AUDIENCE no arquivo .env ou no ambiente}
     depends_on:
       - kafka
       #- mongodb
