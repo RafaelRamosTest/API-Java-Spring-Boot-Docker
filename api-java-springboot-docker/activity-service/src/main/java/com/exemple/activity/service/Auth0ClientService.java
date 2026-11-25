@@ -1,15 +1,20 @@
 package com.exemple.activity.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
+
+import java.util.Map;
 
 @Service
 public class Auth0ClientService {
 
+    private static final Logger log = LoggerFactory.getLogger(Auth0ClientService.class);
     private final RestTemplate restTemplate;
     private final String domain;
     private final String clientId;
@@ -31,30 +36,30 @@ public class Auth0ClientService {
     public String getAccessToken() {
         String url = "https://" + domain + "/oauth/token";
 
-        String body = """
-        {
-          "client_id": "%s",
-          "client_secret": "%s",
-          "audience": "%s",
-          "grant_type": "client_credentials"
-        }
-        """.formatted(clientId, clientSecret, audience);
+        Map<String, String> body = Map.of(
+                "client_id", clientId,
+                "client_secret", clientSecret,
+                "audience", audience,
+                "grant_type", "client_credentials");
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
 
-        HttpEntity<String> request = new HttpEntity<>(body, headers);
+        HttpEntity<Map<String, String>> request = new HttpEntity<>(body, headers);
 
-        ResponseEntity<String> response =
-                restTemplate.postForEntity(url, request, String.class);
-
+        ResponseEntity<JsonNode> response;
         try {
-            ObjectMapper mapper = new ObjectMapper();
-            JsonNode json = mapper.readTree(response.getBody());
-            return json.get("access_token").asText();
-        } catch (Exception e) {
-            throw new RuntimeException("Erro ao obter access_token do Auth0", e);
+            response = restTemplate.postForEntity(url, request, JsonNode.class);
+        } catch (RestClientException e) {
+            log.warn("Falha na solicitação de token ao Auth0 ({})", e.getClass().getSimpleName());
+            throw new IllegalStateException("Erro ao obter access_token do Auth0", e);
         }
+
+        JsonNode token = response.getBody() == null ? null : response.getBody().get("access_token");
+        if (token == null || !token.isTextual() || token.asText().isBlank()) {
+            log.warn("Resposta do Auth0 não contém access_token válido");
+            throw new IllegalStateException("Resposta inválida ao obter access_token do Auth0");
+        }
+        return token.asText();
     }
 }
-

@@ -25,7 +25,6 @@
     <properties>
         <java.version>17</java.version>
         <hypersistence-tsid.version>2.1.1</hypersistence-tsid.version>
-        <jjwt.version>0.11.5</jjwt.version>
     </properties>
 
     <!-- 2. Dependências Globais (Herdadas automaticamente por TODOS os submódulos) -->
@@ -43,23 +42,5 @@
             <version>${hypersistence-tsid.version}</version>
         </dependency>
 
-        <!-- JWT (Compartilhado) -->
-        <dependency>
-            <groupId>io.jsonwebtoken</groupId>
-            <artifactId>jjwt-api</artifactId>
-            <version>${jjwt.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>io.jsonwebtoken</groupId>
-            <artifactId>jjwt-impl</artifactId>
-            <version>${jjwt.version}</version>
-            <scope>runtime</scope>
-        </dependency>
-        <dependency>
-            <groupId>io.jsonwebtoken</groupId>
-            <artifactId>jjwt-jackson</artifactId>
-            <version>${jjwt.version}</version>
-            <scope>runtime</scope>
-        </dependency>
     </dependencies>
 </project>

@@ -13,7 +13,7 @@ Esta análise cobre as classes Java do serviço e as configurações diretamente
 | Classe | O que faz |
 |---|---|
 | `ActivityApplication` | Inicializa a aplicação Spring Boot e ativa o suporte a cache. Não foi identificado uso efetivo de cache no código analisado. |
-| `Auth0Config` | Registra um `RestTemplate` e solicita um token ao Auth0 durante a inicialização, expondo o token como bean. |
+| `Auth0Config` | Registra o `RestTemplate` usado pelo serviço de Auth0. |
 | `KafkaTopicConfig` | Declara o tópico Kafka de atividades com uma partição e uma réplica. |
 | `SecurityConfig` | Permite acesso a `/auth/token`, exige autenticação nas outras rotas e configura a validação de JWT pelo Spring Security. |
 | `KafkaConfigEnum` | Centraliza nomes dos tópicos e grupos Kafka, além de uma descrição para cada fluxo. |
@@ -64,7 +64,6 @@ Esta análise cobre as classes Java do serviço e as configurações diretamente
 |---|---|
 | `GlobalExceptionHandler` | Converte erros de validação, indisponibilidade e exceções genéricas em respostas HTTP; também tenta publicar logs no Kafka. |
 | `ActivityExceptionHandler` | Converte `IllegalArgumentException` em HTTP 400 e erro 404 do cliente HTTP em HTTP 404. |
-| `JwtUtil` | Gera JWTs HS256 com uma chave definida no código; aparenta não integrar-se à autenticação atual baseada no Auth0. |
 
 ## Boas práticas observadas
 
@@ -79,26 +78,11 @@ Esta análise cobre as classes Java do serviço e as configurações diretamente
 
 ### 1. Credenciais e autenticação
 
-Mantenha as credenciais do Auth0 fora dos arquivos versionados. Para executar com Docker Compose, copie
-`.env.example` para `.env` na raiz do projeto e preencha os valores reais; o `.env` é ignorado pelo Git.
-O arquivo `.env.example` deve conter somente nomes de variáveis e valores demonstrativos, nunca segredos.
-Ao executar a aplicação diretamente pela IDE ou pelo Maven, configure as mesmas variáveis no ambiente
-do processo, pois o Spring Boot não carrega `.env` automaticamente. Se credenciais reais já foram
-versionadas ou compartilhadas, revogue-as e gere novas no Auth0; removê-las dos arquivos atuais não
-apaga o histórico do Git.
 
-O endpoint `/auth/token` está liberado sem autenticação e devolve um token de máquina do Auth0. Isso pode
-permitir que qualquer chamador obtenha credenciais para a API. Evite expor esse fluxo publicamente; se for
-necessário, restrinja rigorosamente quem pode invocá-lo e não devolva tokens de client credentials a
-clientes não confiáveis.
 
-`Auth0Config` e `Auth0ClientService` implementam solicitações de token por caminhos distintos. Além da
-duplicidade, a chamada durante a inicialização pode falhar e impedir o início da aplicação, mesmo que o
-bean não seja usado. Mantenha uma única estratégia e solicite tokens no momento apropriado.
 
-`JwtUtil` contém uma chave fixa no código e parece ser legado. Se ainda estiver em uso, a chave precisa
-ser externa e forte; se não estiver, remova a classe e suas dependências associadas após confirmar que
-não há consumidores.
+
+
 
 ### 2. Tipos e identidade das atividades
 
@@ -150,7 +134,7 @@ Os arquivos YAML da raiz não são copiados explicitamente pelo `Dockerfile` par
 
 Use um `.env` local ignorado pelo Git para configurar o Compose. Não coloque credenciais no `.env.example`; mantenha nele apenas nomes de variáveis e valores demonstrativos.
 
-Verifique se o starter Redis, a ativação de cache e as dependências JWT/JJWT são realmente necessários. Remova dependências e código legado apenas após confirmar que não há uso indireto.
+Verifique se o starter Redis e a ativação de cache são realmente necessários. Remova dependências e código legado apenas após confirmar que não há uso indireto.
 
 ### 8. Estrutura e manutenção
 
