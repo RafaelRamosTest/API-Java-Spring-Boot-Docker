@@ -31,7 +31,7 @@ public class ActivityLog {
 
     // 🔴 Status e Erro
     private Integer statusCode;      // Código HTTP (ex: 201, 400, 500)
-    private String status;           // "SUCCESS" ou "ERROR"
+    private String status;           // "ACCEPTED", "SUCCESS" ou "ERROR"
     private String errorMessage;     // Detalhes da exceção em caso de falha
 
     // ✏️ Campos específicos por tipo de operação

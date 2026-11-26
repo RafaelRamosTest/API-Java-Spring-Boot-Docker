@@ -14,7 +14,7 @@ import java.time.Instant;
 @Builder
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class ActivityResponseInternal {
-    private Long id;
+    private String id;
     private String title;
     private boolean completed;
     Instant createDate;

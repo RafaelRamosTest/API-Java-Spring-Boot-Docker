@@ -12,12 +12,16 @@ import com.exemple.activity.repository.ActivityRepository;
 import com.exemple.activity.repository.ActivityLogRepository;
 import lombok.RequiredArgsConstructor; // 👈 Import do Lombok
 import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.util.Arrays;
@@ -28,6 +32,7 @@ import java.util.Collections;
 @RequiredArgsConstructor // 👈 Gera o construtor automaticamente para todos os campos final
 public class ActivityService {
 
+    private static final Logger logger = LoggerFactory.getLogger(ActivityService.class);
     private static final String url = "https://fakerestapi.azurewebsites.net/api/v1/Activities";
     private final RestTemplate restTemplate = new RestTemplate();
     private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
@@ -71,7 +76,8 @@ public class ActivityService {
 
     public List<ActivityResponseInternal> listAllActivitiesInternal(String userId, String route) {
         try {
-            List<Activity> entities = activityRepository.findAll(
+            List<Activity> entities = activityRepository.findAllByUserId(
+                    userId,
                     Sort.by(Sort.Direction.DESC, "timestamp")
             );
 
@@ -97,58 +103,101 @@ public class ActivityService {
         }
     }
 
+    public ActivityResponseInternal getActivityById(String id, String userId, String route) {
+        Activity activity = activityRepository.findByIdAndUserId(id, userId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Atividade não encontrada com ID: " + id
+                ));
+
+        ActivityResponseInternal response = activityMapper.toActivityResponseInternal(activity);
+        auditLogPublisher.publishSuccessInternal(userId, route, 1, List.of(response));
+        return response;
+    }
+
     // --- FLUXO DO POST ---
     public ActivityCreateRequest createActivity(ActivityCreateRequest activity, String userId, String route) {
-        if (activity.id() == null || activity.id().isBlank()) {
-            activity = new ActivityCreateRequest(
-                    String.valueOf(io.hypersistence.tsid.TSID.fast().toLong()),
-                    activity.title(),
-                    activity.completed()
-            );
-        }
+        activity = new ActivityCreateRequest(
+                String.valueOf(io.hypersistence.tsid.TSID.fast().toLong()),
+                activity.title(),
+                activity.completed()
+        );
+        ActivityCreateRequest createdActivity = activity;
 
         try {
             // 1. Evento do Domínio (Tópico ATIVIDADES -> Salva na coleção 'activities')
-            activityEventPublisher.publishCreate(userId, activity);
-
-            // 2. Evento de Auditoria (Tópico LOGS -> Salva na coleção 'activity_logs')
-            auditLogPublisher.publishSuccessLogCreate(userId, route, activity);
-
-            System.out.println("✅ Cadastro publicado nos tópicos do Kafka com ID: " + activity.id());
-            return activity;
-
-        } catch (Exception e) {
-            // 3. Em caso de falha, publica apenas no tópico de LOGS
-            auditLogPublisher.publishErrorLogCreate(e, userId, route, activity);
-
-            throw new RuntimeException("Erro ao processar cadastro da atividade: " + e.getMessage(), e);
+            activityEventPublisher.publishCreate(userId, createdActivity);
+        } catch (RuntimeException e) {
+            try {
+                auditLogPublisher.publishErrorLogCreate(e, userId, route, createdActivity);
+            } catch (RuntimeException auditException) {
+                e.addSuppressed(auditException);
+            }
+            throw new IllegalStateException("Falha ao confirmar o cadastro no Kafka", e);
         }
+
+        publishAcceptedAudit(
+                () -> auditLogPublisher.publishAcceptedLogCreate(userId, route, createdActivity),
+                createdActivity.id()
+        );
+        System.out.println("✅ Cadastro aceito pelo Kafka com ID: " + createdActivity.id());
+        return createdActivity;
     }
 
     // --- FLUXO DO PUT ---
     public ActivityUpdateRequest updateActivity(String id, ActivityUpdateRequest request, String userId, String route) {
+        activityRepository.findByIdAndUserId(id, userId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Atividade não encontrada com ID: " + id
+                ));
+
         try {
             // 1. Evento do Domínio (Tópico ATIVIDADES -> Atualiza na coleção 'activities')
             activityEventPublisher.publishUpdate(userId, id, request);
+        } catch (RuntimeException e) {
+            try {
+                auditLogPublisher.publishErrorLogUpdate(e, userId, route, id, request);
+            } catch (RuntimeException auditException) {
+                e.addSuppressed(auditException);
+            }
+            throw new IllegalStateException("Falha ao confirmar a atualização no Kafka", e);
+        }
 
-            // 2. Evento de Auditoria (Tópico LOGS -> Salva na coleção 'activity_logs')
-            auditLogPublisher.publishSuccessLogUpdate(userId, route, id, request);
+        publishAcceptedAudit(
+                () -> auditLogPublisher.publishAcceptedLogUpdate(userId, route, id, request),
+                id
+        );
+        System.out.println("✅ Evento de atualização aceito pelo Kafka. ID: " + id);
+        return request;
+    }
 
-            System.out.println("✅ UPDATE enviado com sucesso para os tópicos ATIVIDADES e LOGS | ID: " + id);
-            return request;
-
-        } catch (Exception e) {
-            // 3. Em caso de falha, publica apenas no tópico de LOGS
-            auditLogPublisher.publishErrorLogUpdate(e, userId, route, id, request);
-
-            throw new RuntimeException("Erro ao processar atualização da atividade: " + e.getMessage(), e);
+    private void publishAcceptedAudit(Runnable auditAction, String activityId) {
+        try {
+            auditAction.run();
+        } catch (RuntimeException e) {
+            logger.error("Evento de atividade aceito pelo Kafka, mas falhou a publicação da auditoria. id={}",
+                    activityId, e);
         }
     }
 
     // --- CONSUMERS (Salvam no Mongo) ---
 
     public void saveActivityKafka(Activity activity) {
-        activityRepository.save(activity);
+        if (activity.getId() == null || activity.getId().isBlank()
+                || activity.getUserId() == null || activity.getUserId().isBlank()) {
+            throw new IllegalArgumentException("Atividade do evento Kafka precisa de ID e userId");
+        }
+
+        var existingActivity = activityRepository.findById(activity.getId());
+        if (existingActivity.isPresent()) {
+            if (activity.getUserId().equals(existingActivity.get().getUserId())) {
+                return;
+            }
+            throw new IllegalStateException("O ID da atividade já pertence a outro usuário");
+        }
+
+        activityRepository.insert(activity);
         System.out.println("✅ [MongoDB] Cadastro salvo na collection 'activities' para o usuário: " + activity.getUserId());
     }
 
@@ -158,7 +207,15 @@ public class ActivityService {
     }
 
     public void updateActivityKafka(ActivityEvent event, ActivityUpdateRequest dto) {
-        Activity existingActivity = activityRepository.findById(Long.valueOf(event.getId()))
+        if (event.getId() == null || event.getId().isBlank()
+                || event.getUserId() == null || event.getUserId().isBlank()) {
+            throw new IllegalArgumentException("O evento de atualização precisa de ID e userId válidos");
+        }
+        if (dto == null) {
+            throw new IllegalArgumentException("O evento de atualização não contém payload válido");
+        }
+
+        Activity existingActivity = activityRepository.findByIdAndUserId(event.getId(), event.getUserId())
                 .orElseThrow(() -> new RuntimeException("Atividade não encontrada no MongoDB com ID: " + event.getId()));
 
         activityMapper.updateEntityFromDto(event, dto, existingActivity);

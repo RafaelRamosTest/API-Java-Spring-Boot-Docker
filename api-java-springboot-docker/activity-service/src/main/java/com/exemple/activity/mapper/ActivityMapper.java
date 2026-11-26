@@ -61,8 +61,8 @@ public interface ActivityMapper {
     @Mapping(target = "id", ignore = true)
     // Ignora a alteração da data de criação original para preservar o histórico de quando a entidade foi criada.
     @Mapping(target = "timestamp", ignore = true)
-    // Atualiza o 'userId' com o valor vindo do evento; se for nulo, mantém o 'userId' já gravado na entidade.
-    @Mapping(target = "userId", expression = "java(event.getUserId() != null ? event.getUserId() : entity.getUserId())")
+    // Preserva o proprietário original durante atualizações.
+    @Mapping(target = "userId", ignore = true)
     // Atualiza o 'eventType' com o valor do evento em String; se for nulo, mantém o 'eventType' original da entidade.
     @Mapping(target = "eventType", expression = "java(event.getEventType() != null ? event.getEventType().name() : entity.getEventType())")
     // Sobrescreve o campo 'timestampUpdate' com a data e hora exatas de quando a atualização parcial foi executada.

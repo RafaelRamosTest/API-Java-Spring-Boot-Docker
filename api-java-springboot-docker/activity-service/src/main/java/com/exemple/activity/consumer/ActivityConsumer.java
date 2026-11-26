@@ -27,56 +27,31 @@ public class ActivityConsumer {
             groupId = "#{T(com.exemple.activity.enums.KafkaConfigEnum).ATIVIDADES.getGroupId()}"
     )
     public void consumeActivities(String message) {
-        try {
-            System.out.println("📥 [KAFKA CHEGOU]: " + message);
+        System.out.println("📥 [KAFKA CHEGOU]: " + message);
+        ActivityEvent event = readEvent(message);
 
-            // 1. Desserializa o envelope principal
-            ActivityEvent event = mapper.readValue(message, ActivityEvent.class);
-
-            if (event == null || event.getEventType() == null) {
-                System.err.println("⚠️ Mensagem inválida ou sem eventType.");
-                return;
+        switch (event.getEventType()) {
+            case CREATE -> {
+                ActivityCreateRequest createDto = mapper.convertValue(
+                        requirePayload(event),
+                        ActivityCreateRequest.class
+                );
+                Activity activity = activityMapper.activityEntity(event, createDto);
+                activity.setId(requireId(event));
+                activityService.saveActivityKafka(activity);
+                System.out.println("✅ [MongoDB] Atividade cadastrada com sucesso!");
             }
-
-            // 2. Roteia de acordo com o tipo de evento do domínio
-            switch (event.getEventType()) {
-
-                case CREATE:
-                    System.out.println("🟢 Processando evento de CADASTRO (CREATE)...");
-                    ActivityCreateRequest createDto = mapper.convertValue(event.getPayload(), ActivityCreateRequest.class);
-                    Activity activity = activityMapper.activityEntity(event, createDto);
-
-                    // 🔴 Garantia do TSID como _id no MongoDB
-                    String createTsid = (event.getId() != null && !event.getId().isBlank())
-                            ? event.getId()
-                            : (createDto != null ? createDto.id() : null);
-                    activity.setId(createTsid);
-
-                    System.out.println("🔍 [CREATE] Salvando no Mongo com o ID (TSID): " + activity.getId());
-
-                    activityService.saveActivityKafka(activity);
-                    System.out.println("✅ [MongoDB] Atividade cadastrada com sucesso!");
-                    break;
-
-                case UPDATE:
-                    System.out.println("🟡 Processando evento de ATUALIZAÇÃO (UPDATE)...");
-                    ActivityUpdateRequest updateDto = mapper.convertValue(event.getPayload(), ActivityUpdateRequest.class);
-
-                    if (updateDto != null) {
-                        System.out.println("🔍 [UPDATE] DTO Recebido -> Title: " + updateDto.getTitle() + " | Completed: " + updateDto.getCompleted());
-                    }
-
-                    activityService.updateActivityKafka(event, updateDto);
-                    System.out.println("✅ [MongoDB] Atividade atualizada com sucesso!");
-                    break;
-
-                default:
-                    System.out.println("⚠️ Tipo de evento não tratado por este Listener: " + event.getEventType());
+            case UPDATE -> {
+                ActivityUpdateRequest updateDto = mapper.convertValue(
+                        requirePayload(event),
+                        ActivityUpdateRequest.class
+                );
+                activityService.updateActivityKafka(event, updateDto);
+                System.out.println("✅ [MongoDB] Atividade atualizada com sucesso!");
             }
-
-        } catch (Exception e) {
-            System.err.println("❌ Erro ao processar mensagem do Kafka: " + e.getMessage());
-            e.printStackTrace();
+            default -> throw new IllegalArgumentException(
+                    "Tipo de evento não suportado no tópico de atividades: " + event.getEventType()
+            );
         }
     }
 
@@ -86,23 +61,36 @@ public class ActivityConsumer {
             groupId = "#{T(com.exemple.activity.enums.KafkaConfigEnum).LOGS.getGroupId()}"
     )
     public void consumeLog(String message) {
+        ActivityEvent event = readEvent(message);
+        ActivityLog dto = mapper.convertValue(requirePayload(event), ActivityLog.class);
+        ActivityLog log = activityMapper.toActivityLog(event, dto);
+        activityService.saveLogKafka(log);
+        System.out.println("✅ Log salvo no activity_log com sucesso.");
+    }
+
+    private ActivityEvent readEvent(String message) {
         try {
-            // 1. Desserializa o envelope do evento
             ActivityEvent event = mapper.readValue(message, ActivityEvent.class);
-
-            // 2. Extrai o payload do log
-            ActivityLog dto = mapper.convertValue(event.getPayload(), ActivityLog.class);
-
-            // 3. MapStruct funde os metadados do envelope com os dados do log
-            ActivityLog log = activityMapper.toActivityLog(event, dto);
-
-            // 4. Salva no MongoDB
-            activityService.saveLogKafka(log);
-
-            System.out.println("✅ Log salvo no activity_log com sucesso.");
-        } catch (Exception e) {
-            System.err.println("❌ Erro no processamento do Log no Kafka: " + e.getMessage());
-            e.printStackTrace();
+            if (event == null || event.getEventType() == null) {
+                throw new IllegalArgumentException("Mensagem Kafka sem evento ou tipo de evento");
+            }
+            return event;
+        } catch (java.io.IOException e) {
+            throw new IllegalArgumentException("Mensagem Kafka contém JSON inválido", e);
         }
+    }
+
+    private Object requirePayload(ActivityEvent event) {
+        if (event.getPayload() == null) {
+            throw new IllegalArgumentException("Evento Kafka sem payload");
+        }
+        return event.getPayload();
+    }
+
+    private String requireId(ActivityEvent event) {
+        if (event.getId() == null || event.getId().isBlank()) {
+            throw new IllegalArgumentException("Evento de atividade sem ID");
+        }
+        return event.getId();
     }
 }

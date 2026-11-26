@@ -48,6 +48,55 @@ A arquitetura do projeto divide-se em dois fluxos principais monitorados, ambos 
 4. Esse pacote de log é serializado e postado no tópico de auditoria (`KafkaConfigEnum.LOGS`).
 5. O consumidor reidrata o payload tratando o fuso horário e salva o histórico unificado na coleção `activity_logs`.
 
+### Escritas assíncronas e consulta do resultado
+
+`POST /activities/create` e `PUT /activities/update/{id}` mantêm HTTP 200 e retornam um JSON com
+`id` e `message`. As mensagens indicam que o processamento está em andamento; a resposta inicial
+não confirma que o consumidor já persistiu a alteração. A API só retorna essa resposta depois que
+recebe confirmação do broker para o evento principal; falhas ou timeout nessa confirmação resultam
+em erro HTTP, sem afirmar que a operação foi aceita.
+O ID da atividade é sempre gerado pelo servidor no cadastro.
+
+Para verificar o resultado, consulte `GET /activities/{id}` com o mesmo JWT e o `id` retornado.
+O endpoint retorna a atividade quando ela já foi persistida ou HTTP 404 enquanto ainda não estiver
+disponível. Na atualização, consulte o mesmo endpoint até que o registro apresente os valores enviados.
+O ID retornado no cadastro também deve ser usado no caminho do endpoint de atualização.
+As consultas internas (`GET /activities/all` e `GET /activities/{id}`) retornam somente atividades
+pertencentes ao usuário autenticado. `GET /activities` continua consultando a API externa compartilhada,
+que não oferece filtro por proprietário.
+
+### Kafka: confirmação, reprocessamento e falhas
+
+O produtor aguarda a confirmação do broker (`acks=all` e idempotência habilitada), com timeout
+configurável em `app.kafka.producer.send-timeout`. Isso confirma a aceitação pelo Kafka, não a
+persistência no MongoDB. O log da operação registra `ACCEPTED`, não sucesso definitivo; a leitura
+por ID confirma que a atividade já está disponível após o consumo.
+
+Os consumidores usam confirmação por registro e só avançam o offset após o processamento concluir.
+Falhas são propagadas para o error handler: cada registro recebe até 3 tentativas adicionais, com
+intervalo configurável, e depois é encaminhado para `activities-topic.DLT` ou
+`activities-log-topic.DLT`. Se a publicação na DLT falhar, o offset não é confirmado e o envio para
+a DLT será tentado novamente. O operador deve inspecionar e corrigir a causa antes de reprocessar
+mensagens da DLT.
+
+Criações usam o ID do evento como chave idempotente: uma redelivery com mesmo ID e proprietário não
+cria outro documento; um conflito de proprietário é tratado como falha e segue o retry/DLT. Updates
+aplicam o mesmo payload ao mesmo documento e preservam seu proprietário. Os quatro tópicos (dois
+principais e duas DLTs) são provisionados pelo serviço. `KAFKA_TOPIC_PARTITIONS` e
+`KAFKA_TOPIC_REPLICAS` podem ajustar partições e réplicas; mantenha réplicas compatíveis com o número
+de brokers disponíveis.
+
+Exemplo de resposta do cadastro:
+
+```json
+{
+  "id": "atividade-id",
+  "message": "Cadastro em andamento. Em alguns instantes será concluído e poderá consultar"
+}
+```
+
+No endpoint de atualização, o campo `message` é `Atualização em andamento. Em alguns instantes será concluído e poderá consultar`.
+
 ---
 
 ## 📂 Estrutura de Pacotes Relevante

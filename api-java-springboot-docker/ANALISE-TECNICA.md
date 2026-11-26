@@ -76,43 +76,6 @@ Esta análise cobre as classes Java do serviço e as configurações diretamente
 
 ## Problemas prioritários e melhorias
 
-### 1. Credenciais e autenticação
-
-
-
-
-
-
-
-### 2. Tipos e identidade das atividades
-
-O identificador da entidade `Activity` é `String`, mas `ActivityRepository` declara `MongoRepository<Activity, Long>`. Há também conversões para `Long` na busca por ID e respostas que declaram `Long`, enquanto eventos e outros DTOs usam `String`.
-
-Padronize o identificador como `String` em entidade, repositório, DTOs e eventos — ou escolha outro tipo e use-o consistentemente. Isso evita erros de conversão e incompatibilidade com o `_id` armazenado no MongoDB.
-
-### 3. Validação e respostas HTTP
-
-Os endpoints recebem corpos com `@RequestBody`, mas não usam `@Valid`; portanto, restrições como `@NotBlank`, `@NotNull` e `@Size` não são aplicadas automaticamente.
-
-Adicione `@Valid` nos corpos de criação e atualização. Revise também a mensagem de validação de `ActivityUpdateRequest`: ela descreve um mínimo de 1 caractere, mas a anotação define mínimo de 5. Considere validar espaços em branco e limites de tamanho também no DTO de criação.
-
-As operações de escrita publicam mensagens e respondem antes de confirmar que o Kafka e o consumidor persistiram os dados. Use uma resposta adequada ao processamento assíncrono, como HTTP 202, e documente como o cliente pode consultar o resultado.
-
-### 4. Autorização e escopo dos dados
-
-`listAllActivitiesInternal` consulta todas as atividades sem filtrar pelo `userId`. Se os registros forem privados por usuário, um usuário autenticado poderá obter dados de outros usuários. Implemente filtro de propriedade nas consultas e também valide a propriedade no fluxo de atualização.
-
-Avalie se a consulta externa deve ser limitada ao contexto do usuário. Não confie em um `userId` vindo de headers ou do corpo quando o JWT pode ser a fonte confiável de identidade.
-
-### 5. Kafka e confiabilidade
-
-`ActivityProducer` chama `KafkaTemplate.send` sem observar o resultado assíncrono. A aplicação pode considerar a publicação concluída antes de saber se o broker aceitou a mensagem.
-
-Nos consumidores, exceções são capturadas e não propagadas. Dependendo da configuração de acknowledgment, uma mensagem com falha pode não ser reprocessada. Defina uma estratégia explícita de confirmação, retry com limites, idempotência e dead-letter topic.
-
-O tópico de logs é usado, mas `KafkaTopicConfig` declara apenas o tópico de atividades. Garanta que ambos os tópicos sejam provisionados de forma previsível, com configurações adequadas ao ambiente.
-
-Como o endpoint não espera a conclusão do consumidor, evite registrar como sucesso definitivo uma operação cuja persistência ainda pode falhar. Separe claramente “evento aceito para processamento” de “operação concluída”.
 
 ### 6. Auditoria, logging e tratamento de erros
 
@@ -152,7 +115,7 @@ Revise comentários antigos, comentários que repetem o nome das anotações e b
 2. Padronizar o tipo de ID e corrigir as consultas do MongoDB.
 3. Aplicar `@Valid`, corrigir mensagens e completar as regras de validação.
 4. Garantir isolamento dos dados por usuário em consultas e atualizações.
-5. Definir o contrato assíncrono HTTP/Kafka, observação de confirmações, retry, idempotência e dead-letter topic.
+5. Operar e monitorar as DLTs; definir processo operacional de inspeção e reprocessamento seguro.
 6. Consolidar tratamento de exceções e logging estruturado; limitar e proteger dados de auditoria.
 7. Corrigir e consolidar configurações por ambiente, tópicos Kafka e dependências.
 8. Adicionar testes para serviços, mapeadores, validação, autorização e consumidores Kafka.
