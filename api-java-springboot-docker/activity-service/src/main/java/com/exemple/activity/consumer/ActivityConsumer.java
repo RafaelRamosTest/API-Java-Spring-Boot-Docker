@@ -1,9 +1,9 @@
 
 package com.exemple.activity.consumer;
 
-import com.exemple.activity.dto.ActivityCreateRequest;
+import com.exemple.activity.audit.AuditRoute;
 import com.exemple.activity.dto.ActivityEvent;
-import com.exemple.activity.dto.ActivityUpdateRequest;
+import com.exemple.activity.dto.ActivityWritePayload;
 import com.exemple.activity.mapper.ActivityMapper;
 import com.exemple.activity.model.Activity;
 import com.exemple.activity.model.ActivityLog;
@@ -27,24 +27,23 @@ public class ActivityConsumer {
             groupId = "#{T(com.exemple.activity.enums.KafkaConfigEnum).ATIVIDADES.getGroupId()}"
     )
     public void consumeActivities(String message) {
-        System.out.println("📥 [KAFKA CHEGOU]: " + message);
         ActivityEvent event = readEvent(message);
 
         switch (event.getEventType()) {
             case CREATE -> {
-                ActivityCreateRequest createDto = mapper.convertValue(
+                ActivityWritePayload createDto = mapper.convertValue(
                         requirePayload(event),
-                        ActivityCreateRequest.class
+                        ActivityWritePayload.class
                 );
                 Activity activity = activityMapper.activityEntity(event, createDto);
                 activity.setId(requireId(event));
-                activityService.saveActivityKafka(activity);
+                activityService.saveActivityKafka(activity, createDto);
                 System.out.println("✅ [MongoDB] Atividade cadastrada com sucesso!");
             }
             case UPDATE -> {
-                ActivityUpdateRequest updateDto = mapper.convertValue(
+                ActivityWritePayload updateDto = mapper.convertValue(
                         requirePayload(event),
-                        ActivityUpdateRequest.class
+                        ActivityWritePayload.class
                 );
                 activityService.updateActivityKafka(event, updateDto);
                 System.out.println("✅ [MongoDB] Atividade atualizada com sucesso!");
@@ -64,6 +63,10 @@ public class ActivityConsumer {
         ActivityEvent event = readEvent(message);
         ActivityLog dto = mapper.convertValue(requirePayload(event), ActivityLog.class);
         ActivityLog log = activityMapper.toActivityLog(event, dto);
+        log.setRoute(AuditRoute.normalize(log.getRoute()));
+        if ("ERROR".equals(log.getStatus())) {
+            log.setErrorMessage("Falha na operação");
+        }
         activityService.saveLogKafka(log);
         System.out.println("✅ Log salvo no activity_log com sucesso.");
     }

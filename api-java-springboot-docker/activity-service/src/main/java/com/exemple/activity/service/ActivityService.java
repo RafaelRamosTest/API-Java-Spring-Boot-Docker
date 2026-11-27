@@ -1,6 +1,7 @@
 package com.exemple.activity.service;
 
 import com.exemple.activity.audit.AuditLogPublisher;
+import com.exemple.activity.crypto.ActivityTitleCipher;
 import com.exemple.activity.dto.*;
 import com.exemple.activity.enums.KafkaConfigEnum;
 import com.exemple.activity.mapper.ActivityMapper;
@@ -38,6 +39,7 @@ public class ActivityService {
     private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
 
     private final ActivityMapper activityMapper;
+    private final ActivityTitleCipher titleCipher;
     private final AuditLogPublisher auditLogPublisher;
     private final ActivityEventPublisher activityEventPublisher;
 
@@ -53,7 +55,7 @@ public class ActivityService {
             ActivityResponseExternal[] body = responseEntity.getBody();
             List<ActivityResponseExternal> activities = body != null ? Arrays.asList(body) : Collections.emptyList();
 
-            auditLogPublisher.publishSuccessExternal(userId, route, activities.size(), activities);
+            auditLogPublisher.publishSuccess(userId, route, activities.size(), null);
 
             System.out.println("✅ Consulta de atividades realizada com sucesso. Total: " + activities.size());
             return activities;
@@ -81,9 +83,11 @@ public class ActivityService {
                     Sort.by(Sort.Direction.DESC, "timestamp")
             );
 
-            List<ActivityResponseInternal> responseList = activityMapper.toActivityResponseInternalList(entities);
+            List<ActivityResponseInternal> responseList = entities.stream()
+                    .map(this::toInternalResponse)
+                    .toList();
 
-            auditLogPublisher.publishSuccessInternal(userId, route, responseList.size(), responseList);
+            auditLogPublisher.publishSuccess(userId, route, responseList.size(), null);
 
             System.out.println("✅ Consulta de atividades realizada com sucesso. Total: " + responseList.size());
             return responseList;
@@ -110,8 +114,8 @@ public class ActivityService {
                         "Atividade não encontrada com ID: " + id
                 ));
 
-        ActivityResponseInternal response = activityMapper.toActivityResponseInternal(activity);
-        auditLogPublisher.publishSuccessInternal(userId, route, 1, List.of(response));
+        ActivityResponseInternal response = toInternalResponse(activity);
+        auditLogPublisher.publishSuccess(userId, route, 1, id);
         return response;
     }
 
@@ -129,7 +133,7 @@ public class ActivityService {
             activityEventPublisher.publishCreate(userId, createdActivity);
         } catch (RuntimeException e) {
             try {
-                auditLogPublisher.publishErrorLogCreate(e, userId, route, createdActivity);
+                auditLogPublisher.publishErrorLogCreate(e, userId, route, createdActivity.id());
             } catch (RuntimeException auditException) {
                 e.addSuppressed(auditException);
             }
@@ -137,7 +141,7 @@ public class ActivityService {
         }
 
         publishAcceptedAudit(
-                () -> auditLogPublisher.publishAcceptedLogCreate(userId, route, createdActivity),
+                () -> auditLogPublisher.publishAcceptedLogCreate(userId, route, createdActivity.id()),
                 createdActivity.id()
         );
         System.out.println("✅ Cadastro aceito pelo Kafka com ID: " + createdActivity.id());
@@ -157,7 +161,7 @@ public class ActivityService {
             activityEventPublisher.publishUpdate(userId, id, request);
         } catch (RuntimeException e) {
             try {
-                auditLogPublisher.publishErrorLogUpdate(e, userId, route, id, request);
+                auditLogPublisher.publishErrorLogUpdate(e, userId, route, id);
             } catch (RuntimeException auditException) {
                 e.addSuppressed(auditException);
             }
@@ -165,7 +169,7 @@ public class ActivityService {
         }
 
         publishAcceptedAudit(
-                () -> auditLogPublisher.publishAcceptedLogUpdate(userId, route, id, request),
+                () -> auditLogPublisher.publishAcceptedLogUpdate(userId, route, id),
                 id
         );
         System.out.println("✅ Evento de atualização aceito pelo Kafka. ID: " + id);
@@ -183,7 +187,7 @@ public class ActivityService {
 
     // --- CONSUMERS (Salvam no Mongo) ---
 
-    public void saveActivityKafka(Activity activity) {
+    public void saveActivityKafka(Activity activity, ActivityWritePayload payload) {
         if (activity.getId() == null || activity.getId().isBlank()
                 || activity.getUserId() == null || activity.getUserId().isBlank()) {
             throw new IllegalArgumentException("Atividade do evento Kafka precisa de ID e userId");
@@ -197,6 +201,12 @@ public class ActivityService {
             throw new IllegalStateException("O ID da atividade já pertence a outro usuário");
         }
 
+        String encryptedTitle = encryptedTitle(payload, activity.getId(), activity.getUserId());
+        if (encryptedTitle == null) {
+            throw new IllegalArgumentException("Evento de cadastro sem título");
+        }
+        activity.setTitle(null);
+        activity.setEncryptedTitle(encryptedTitle);
         activityRepository.insert(activity);
         System.out.println("✅ [MongoDB] Cadastro salvo na collection 'activities' para o usuário: " + activity.getUserId());
     }
@@ -206,7 +216,7 @@ public class ActivityService {
         System.out.println("✅ [MongoDB] Log de consulta salvo na collection 'activity_logs'");
     }
 
-    public void updateActivityKafka(ActivityEvent event, ActivityUpdateRequest dto) {
+    public void updateActivityKafka(ActivityEvent event, ActivityWritePayload dto) {
         if (event.getId() == null || event.getId().isBlank()
                 || event.getUserId() == null || event.getUserId().isBlank()) {
             throw new IllegalArgumentException("O evento de atualização precisa de ID e userId válidos");
@@ -218,12 +228,40 @@ public class ActivityService {
         Activity existingActivity = activityRepository.findByIdAndUserId(event.getId(), event.getUserId())
                 .orElseThrow(() -> new RuntimeException("Atividade não encontrada no MongoDB com ID: " + event.getId()));
 
+        String encryptedTitle = encryptedTitle(dto, event.getId(), event.getUserId());
+        if (encryptedTitle == null && existingActivity.getEncryptedTitle() == null
+                && existingActivity.getTitle() != null) {
+            encryptedTitle = titleCipher.encrypt(existingActivity.getTitle(), event.getId(), event.getUserId());
+        }
         activityMapper.updateEntityFromDto(event, dto, existingActivity);
+        if (encryptedTitle != null) {
+            existingActivity.setEncryptedTitle(encryptedTitle);
+            existingActivity.setTitle(null);
+        }
 
         activityRepository.save(existingActivity);
 
         System.out.println("✅ [MongoDB] Atividade atualizada com sucesso. ID: " + event.getId()
                 + " | Usuário: " + existingActivity.getUserId()
                 + " | Atualizado em: " + existingActivity.getTimestampUpdate());
+    }
+
+    private String encryptedTitle(ActivityWritePayload payload, String id, String userId) {
+        if (payload.title() != null && payload.encryptedTitle() != null) {
+            throw new IllegalArgumentException("Evento contém dois títulos");
+        }
+        if (payload.encryptedTitle() != null) {
+            titleCipher.decrypt(payload.encryptedTitle(), id, userId);
+            return payload.encryptedTitle();
+        }
+        return titleCipher.encrypt(payload.title(), id, userId);
+    }
+
+    private ActivityResponseInternal toInternalResponse(Activity activity) {
+        ActivityResponseInternal response = activityMapper.toActivityResponseInternal(activity);
+        if (activity.getEncryptedTitle() != null) {
+            response.setTitle(titleCipher.decrypt(activity.getEncryptedTitle(), activity.getId(), activity.getUserId()));
+        }
+        return response;
     }
 }

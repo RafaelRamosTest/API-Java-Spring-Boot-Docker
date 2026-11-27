@@ -17,6 +17,7 @@ public class Activity {
     @Field(targetType = FieldType.STRING)
     private String id;
     private String title;
+    private String encryptedTitle;
     private Boolean completed;
     private String eventType;
     private String userId;

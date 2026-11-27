@@ -15,8 +15,9 @@ public interface ActivityMapper {
 
     // 🔴 Garante que NUNCA sobrescreva: gera um novo TSID único para a chave primária do LOG
     @Mapping(target = "id", expression = "java(String.valueOf(TSID.fast().toLong()))")
-    // Mapeia o campo 'title' do Record dto para o campo 'title' da entidade Activity.
-    @Mapping(target = "title", source = "dto.title")
+    // O título é persistido exclusivamente no campo criptografado.
+    @Mapping(target = "title", ignore = true)
+    @Mapping(target = "encryptedTitle", source = "dto.encryptedTitle")
     // Mapeia o campo 'completed' do Record dto para o campo 'completed' da entidade Activity.
     @Mapping(target = "completed", source = "dto.completed")
     // Mapeia o 'userId' contido no envelope do evento Kafka para o campo 'userId' da entidade Activity.
@@ -27,8 +28,8 @@ public interface ActivityMapper {
     @Mapping(target = "timestamp", expression = "java(Instant.now())")
     // Gera o timestamp da data/hora atual no momento da conversão para a última atualização do registro.
     @Mapping(target = "timestampUpdate", expression = "java(Instant.now())")
-    // Converte os dados do evento do Kafka (ActivityEvent) e do payload (ActivityCreateRequest) em uma entidade Activity preenchida.
-    Activity activityEntity(ActivityEvent event, ActivityCreateRequest dto);
+    // Converte os dados do evento e do payload de escrita em uma entidade Activity.
+    Activity activityEntity(ActivityEvent event, ActivityWritePayload dto);
 
     // Define o ID do log: utiliza o ID existente do dto ou gera um novo TSID de 64 bits caso seja nulo.
     @Mapping(target = "id", expression = "java(dto.getId() != null ? dto.getId() : String.valueOf(TSID.fast().toLong()))")
@@ -42,16 +43,12 @@ public interface ActivityMapper {
     @Mapping(target = "route", source = "dto.route")
     // Mapeia a quantidade total de registros consultados.
     @Mapping(target = "totalRecordsConsulted", source = "dto.totalRecordsConsulted")
-    // Mapeia a lista de atividades obtidas na consulta.
-    @Mapping(target = "activities", source = "dto.activities")
     // Mapeia o código de status HTTP (ex: 200, 404, 500) vindo do dto de log.
     @Mapping(target = "statusCode", source = "dto.statusCode")
     // Mapeia o status da operação ("SUCCESS" ou "ERROR").
     @Mapping(target = "status", source = "dto.status")
-    // Mapeia a mensagem detalhada de erro em caso de falha de integração ou execução.
+    // Mapeia a mensagem genérica de erro.
     @Mapping(target = "errorMessage", source = "dto.errorMessage")
-    // 🔴 Mapeia explicitamente a propriedade payload para resolver a ambiguidade
-    @Mapping(target = "payload", source = "dto.payload")
     // Converte os dados do evento do Kafka e o objeto ActivityLog de origem em um novo documento ActivityLog completo.
     ActivityLog toActivityLog(ActivityEvent event, ActivityLog dto);
 
@@ -63,12 +60,14 @@ public interface ActivityMapper {
     @Mapping(target = "timestamp", ignore = true)
     // Preserva o proprietário original durante atualizações.
     @Mapping(target = "userId", ignore = true)
+    @Mapping(target = "title", ignore = true)
+    @Mapping(target = "encryptedTitle", source = "dto.encryptedTitle")
     // Atualiza o 'eventType' com o valor do evento em String; se for nulo, mantém o 'eventType' original da entidade.
     @Mapping(target = "eventType", expression = "java(event.getEventType() != null ? event.getEventType().name() : entity.getEventType())")
     // Sobrescreve o campo 'timestampUpdate' com a data e hora exatas de quando a atualização parcial foi executada.
     @Mapping(target = "timestampUpdate", expression = "java(Instant.now())")
     // Aplica as alterações enviadas no DTO diretamente sobre uma instância já existente da entidade Activity (@MappingTarget).
-    void updateEntityFromDto(ActivityEvent event, ActivityUpdateRequest dto, @MappingTarget Activity entity);
+    void updateEntityFromDto(ActivityEvent event, ActivityWritePayload dto, @MappingTarget Activity entity);
 
     // Mapeia uma única entidade Activity para ActivityResponse
     @Mapping(target = "id", source = "id")

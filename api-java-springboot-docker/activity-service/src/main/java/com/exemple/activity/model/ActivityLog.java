@@ -1,7 +1,6 @@
 package com.exemple.activity.model;
 
-import com.exemple.activity.dto.ActivityResponseExternal;
-import com.exemple.activity.dto.ActivityResponseInternal;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -11,7 +10,6 @@ import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.Instant;
-import java.util.List;
 
 @Data
 @NoArgsConstructor
@@ -19,6 +17,7 @@ import java.util.List;
 @Builder
 @Document(collection = "activity_logs")
 @JsonInclude(JsonInclude.Include.NON_NULL)
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class ActivityLog {
 
     @Id
@@ -34,9 +33,5 @@ public class ActivityLog {
     private String status;           // "ACCEPTED", "SUCCESS" ou "ERROR"
     private String errorMessage;     // Detalhes da exceção em caso de falha
 
-    // ✏️ Campos específicos por tipo de operação
-    private Object payload;                // Dados do cadastro enviados (POST/PUT)
     private Integer totalRecordsConsulted; // Quantidade de registros (GET)
-    private List<ActivityResponseExternal> activities; // Lista de resultados (GET)
-    private List<ActivityResponseInternal> activitiesInternal; // Lista de resultados (GET)
 }

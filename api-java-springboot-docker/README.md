@@ -29,6 +29,33 @@ Ao executar a aplicação diretamente pela IDE ou pelo Maven, o Spring Boot não
 
 Se credenciais reais já foram versionadas ou compartilhadas, revogue-as e gere novas no Auth0. Removê-las dos arquivos atuais não apaga versões anteriores do histórico Git.
 
+### Proteção dos títulos
+
+Configure também `ACTIVITY_ENCRYPTION_KEY` com uma chave aleatória de 32 bytes codificada em Base64,
+no `.env` do Compose ou no ambiente da IDE. Por exemplo, no PowerShell:
+
+```powershell
+$bytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+[Convert]::ToBase64String($bytes)
+```
+
+Armazene a chave em um gerenciador de segredos e mantenha uma cópia segura. Todas as instâncias
+que compartilham Kafka e MongoDB devem usar a mesma chave; nunca a versione. Sem ela a aplicação
+não inicia e, se ela for perdida ou substituída, os títulos existentes não poderão ser lidos.
+Rotacionar a chave exige um procedimento de recriptografia, ainda não implementado.
+
+O título de novas escritas é criptografado com AES-256-GCM antes de chegar ao tópico de atividades,
+e salvo em `encryptedTitle` no MongoDB. O cliente continua recebendo `title` após autorização.
+Consultas também leem os registros antigos em texto puro; ao atualizar um desses registros, seu
+título é criptografado. Mensagens antigas ainda pendentes são criptografadas ao serem processadas,
+mas cópias antigas no Kafka, DLT, MongoDB, logs e backups não são removidas por essa alteração.
+Os demais campos não são criptografados. Configure também TLS e controle de acesso para Kafka,
+MongoDB e conexões da API: a criptografia do título não protege metadados nem substitui essas medidas.
+O formato dos eventos de escrita mudou: atualize produtores e consumidores de forma coordenada,
+sem deixar consumidores antigos processarem novos eventos.
+
 ---
 
 ## 📐 Arquitetura e Fluxo de Dados
@@ -44,9 +71,18 @@ A arquitetura do projeto divide-se em dois fluxos principais monitorados, ambos 
 ### 2. Fluxo de Consulta e Auditoria (GET)
 1. O cliente faz uma chamada HTTP GET para `/activities`.
 2. A API consome os dados atualizados de um serviço externo via `RestTemplate`.
-3. Antes de responder ao cliente, a Service gera um instantâneo de telemetria contendo o carimbo de data/hora (`LocalDateTime`) e a **lista completa com todos os 30 registros retornados agrupados em lote**.
-4. Esse pacote de log é serializado e postado no tópico de auditoria (`KafkaConfigEnum.LOGS`).
-5. O consumidor reidrata o payload tratando o fuso horário e salva o histórico unificado na coleção `activity_logs`.
+3. Antes de responder ao cliente, a Service registra metadados da operação, incluindo data/hora, usuário, rota padronizada, status e quantidade de resultados.
+4. O evento é serializado e publicado no tópico de auditoria (`KafkaConfigEnum.LOGS`).
+5. O consumidor salva os metadados na coleção `activity_logs`, sem copiar os resultados ou o conteúdo das atividades.
+
+Logs de criação e atualização também registram apenas metadados e o ID da atividade. Na consulta
+por ID, o identificador é registrado em `activityId` e a rota usa `/activities/{id}`. Mensagens
+de erro de auditoria são genéricas. O identificador do usuário continua sendo dado pessoal e
+deve ter acesso restrito.
+
+Essa mudança não remove dados de logs já armazenados no MongoDB, Kafka, DLTs ou backups. Mensagens
+antigas consumidas após a atualização têm os campos de conteúdo descartados antes da persistência.
+Ainda é necessário definir e aplicar a retenção de auditoria nesses armazenamentos.
 
 ### Escritas assíncronas e consulta do resultado
 
@@ -136,5 +172,5 @@ docker compose build --no-cache activity-service
 
 # Sobe os serviços em segundo plano (API + Kafka + Zookeeper)
 docker compose up -d
-📡 Endpoints DisponíveisTipoEndpointDescriçãoProteçãoPOST/activities/createCria e publica uma nova atividade individualRequer JWT válidoGET/activitiesConsulta todas as atividades da API externa e gera log de auditoria completoRequer JWT válido🔍 Monitoramento dos Dados (MongoDB Compass)Para visualizar as suas coleções povoadas em tempo real direto da sua máquina local:Abra o MongoDB Compass.Conecte-se à string padrão local do seu sistema operacional:Plaintextmongodb://localhost:27017/
-Navegue até o banco de dados activity_db.Monitore as coleções separadas:activities: Armazena registros individuais gerados pelo POST.activity_logs: Armazena documentos de auditoria contendo sub-arrays estruturados com o histórico unificado de requisições disparadas pelo GET.
+📡 Endpoints DisponíveisTipoEndpointDescriçãoProteçãoPOST/activities/createCria e publica uma nova atividade individualRequer JWT válidoGET/activitiesConsulta todas as atividades da API externa e gera log de auditoriaRequer JWT válido🔍 Monitoramento dos Dados (MongoDB Compass)Para visualizar as suas coleções povoadas em tempo real direto da sua máquina local:Abra o MongoDB Compass.Conecte-se à string padrão local do seu sistema operacional:Plaintextmongodb://localhost:27017/
+Navegue até o banco de dados activity_db.Monitore as coleções separadas:activities: Armazena registros individuais gerados pelo POST.activity_logs: Armazena metadados de auditoria das operações.

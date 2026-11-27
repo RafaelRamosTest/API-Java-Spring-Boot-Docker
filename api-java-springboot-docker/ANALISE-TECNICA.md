@@ -79,15 +79,21 @@ Esta análise cobre as classes Java do serviço e as configurações diretamente
 
 ### 6. Auditoria, logging e tratamento de erros
 
-`ActivityLog` pode armazenar o payload inteiro e listas completas de resultados externos ou internos. Isso aumenta o volume de mensagens/documentos e pode armazenar dados pessoais ou sensíveis. Registre apenas os metadados necessários e defina retenção para auditoria.
 
-As classes usam `System.out`, `System.err` e `printStackTrace()` em vez do sistema de logging da aplicação. Use logging estruturado com níveis, contexto da requisição e identificador de correlação, evitando incluir tokens ou dados sensíveis.
+As classes usam `System.out`, `System.err` e `printStackTrace()` em vez do sistema de logging da 
+aplicação. Use logging estruturado com níveis, contexto da requisição e identificador de correlação, 
+evitando incluir tokens ou dados sensíveis.
 
-`GlobalExceptionHandler` e `ActivityExceptionHandler` têm responsabilidades sobrepostas. Centralize o tratamento em um único `@RestControllerAdvice`, usando respostas consistentes e específicas para validação, não encontrado, indisponibilidade e falhas internas.
+`GlobalExceptionHandler` e `ActivityExceptionHandler` têm responsabilidades sobrepostas. Centralize o 
+tratamento em um único `@RestControllerAdvice`, usando respostas consistentes e específicas para 
+validação, não encontrado, indisponibilidade e falhas internas.
 
-O handler global envia `ex.getMessage()` ao cliente em erros 500, o que pode revelar detalhes internos. Retorne uma mensagem genérica ao cliente e mantenha detalhes técnicos apenas nos logs internos.
+O handler global envia `ex.getMessage()` ao cliente em erros 500, o que pode revelar detalhes internos. 
+Retorne uma mensagem genérica ao cliente e mantenha detalhes técnicos apenas nos logs internos.
 
-O método `publishErrorLog` do handler captura qualquer exceção e só imprime uma mensagem. Evite esconder falhas de auditoria silenciosamente: registre-as com logger e defina se uma falha de auditoria deve ou não afetar a resposta principal.
+O método `publishErrorLog` do handler captura qualquer exceção e só imprime uma mensagem. Evite esconder 
+falhas de auditoria silenciosamente: registre-as com logger e defina se uma falha de auditoria deve ou 
+não afetar a resposta principal.
 
 ### 7. Configuração e dependências
 

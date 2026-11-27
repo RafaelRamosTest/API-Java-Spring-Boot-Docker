@@ -1,6 +1,7 @@
 
 package com.exemple.activity.controller;
 
+import com.exemple.activity.audit.AuditRoute;
 import com.exemple.activity.dto.ActivityCreateRequest;
 import com.exemple.activity.dto.ActivityOperationResponse;
 import com.exemple.activity.dto.ActivityResponseExternal;
@@ -30,7 +31,7 @@ public class ActivityController {
             @AuthenticationPrincipal Jwt jwt,
             HttpServletRequest request) {
         String userId = jwt.getSubject(); // Captura o ID do usuário logado
-        String route = request.getMethod() + " " + request.getRequestURI(); // Pega o méto-do e o caminho real chamado (ex: "GET /activities")
+        String route = AuditRoute.fromRequest(request);
         return activityService.listAllActivitiesExternal(userId, route);
     }
 
@@ -39,7 +40,7 @@ public class ActivityController {
             @AuthenticationPrincipal Jwt jwt,
             HttpServletRequest request) {
         String userId = jwt.getSubject(); // Captura o ID do usuário logado
-        String route = request.getMethod() + " " + request.getRequestURI(); // Pega o méto-do e o caminho real chamado (ex: "GET /activities")
+        String route = AuditRoute.fromRequest(request);
         return activityService.listAllActivitiesInternal(userId, route);
     }
 
@@ -49,7 +50,7 @@ public class ActivityController {
             @AuthenticationPrincipal Jwt jwt,
             HttpServletRequest request) {
         String userId = jwt.getSubject();
-        String route = request.getMethod() + " " + request.getRequestURI();
+        String route = AuditRoute.fromRequest(request);
         return activityService.getActivityById(id, userId, route);
     }
 
@@ -60,7 +61,7 @@ public class ActivityController {
             HttpServletRequest request) {
 
         String userId = jwt.getSubject(); // Captura o ID do usuário logado
-        String route = request.getMethod() + " " + request.getRequestURI(); // Pega o méto-do e o caminho real chamado (ex: "POST /create")
+        String route = AuditRoute.fromRequest(request);
         ActivityCreateRequest createdActivity = activityService.createActivity(activity, userId, route);
         return new ActivityOperationResponse(
                 createdActivity.id(),
@@ -76,7 +77,7 @@ public class ActivityController {
             HttpServletRequest request) {
 
         String userId = jwt.getSubject(); // Captura o ID do usuário logado
-        String route = request.getMethod() + " " + request.getRequestURI(); // Pega o méto-do e o caminho real chamado (ex: "PUT /update/{id}")
+        String route = AuditRoute.fromRequest(request);
         activityService.updateActivity(id, activity, userId, route);
         return new ActivityOperationResponse(
                 id,

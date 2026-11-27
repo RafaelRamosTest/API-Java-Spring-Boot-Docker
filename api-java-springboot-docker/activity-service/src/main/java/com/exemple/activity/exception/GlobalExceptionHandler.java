@@ -1,5 +1,6 @@
 package com.exemple.activity.exception;
 
+import com.exemple.activity.audit.AuditRoute;
 import com.exemple.activity.dto.ActivityEvent;
 import com.exemple.activity.enums.KafkaConfigEnum;
 import com.exemple.activity.model.ActivityLog;
@@ -33,12 +34,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Object> handleValidationException(MethodArgumentNotValidException ex, HttpServletRequest request) {
         String userId = authenticatedUserId();
-        String route = request.getRequestURI();
+        String route = AuditRoute.fromRequest(request);
         String errorMessage = ex.getBindingResult().getFieldError() != null
                 ? ex.getBindingResult().getFieldError().getDefaultMessage()
                 : "Erro de validação nos campos informados";
 
-        publishErrorLog(userId, route, HttpStatus.BAD_REQUEST.value(), errorMessage);
+        publishErrorLog(userId, route, HttpStatus.BAD_REQUEST.value());
 
         Map<String, Object> body = new HashMap<>();
         body.put("status", HttpStatus.BAD_REQUEST.value());
@@ -62,9 +63,9 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ServiceUnavailableException.class)
     public ResponseEntity<Object> handleServiceUnavailable(ServiceUnavailableException ex, HttpServletRequest request) {
         String userId = authenticatedUserId();
-        String route = request.getRequestURI();
+        String route = AuditRoute.fromRequest(request);
 
-        publishErrorLog(userId, route, HttpStatus.SERVICE_UNAVAILABLE.value(), ex.getMessage());
+        publishErrorLog(userId, route, HttpStatus.SERVICE_UNAVAILABLE.value());
 
         Map<String, Object> body = new HashMap<>();
         body.put("status", HttpStatus.SERVICE_UNAVAILABLE.value());
@@ -78,9 +79,9 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Object> handleInternalServerErrorException(Exception ex, HttpServletRequest request) {
         String userId = authenticatedUserId();
-        String route = request.getRequestURI();
+        String route = AuditRoute.fromRequest(request);
 
-        publishErrorLog(userId, route, HttpStatus.INTERNAL_SERVER_ERROR.value(), ex.getMessage());
+        publishErrorLog(userId, route, HttpStatus.INTERNAL_SERVER_ERROR.value());
 
         Map<String, Object> body = new HashMap<>();
         body.put("status", HttpStatus.INTERNAL_SERVER_ERROR.value());
@@ -90,7 +91,7 @@ public class GlobalExceptionHandler {
         return new ResponseEntity<>(body, HttpStatus.INTERNAL_SERVER_ERROR);
     }
 
-    private void publishErrorLog(String userId, String route, int statusCode, String errorMessage) {
+    private void publishErrorLog(String userId, String route, int statusCode) {
         try {
             String logId = String.valueOf(io.hypersistence.tsid.TSID.fast().toLong());
             ActivityLog errorLog = ActivityLog.builder()
@@ -101,7 +102,7 @@ public class GlobalExceptionHandler {
                     .timestamp(Instant.now())
                     .statusCode(statusCode)
                     .status("ERROR")
-                    .errorMessage(errorMessage)
+                    .errorMessage("Falha na operação")
                     .build();
 
             ActivityEvent event = ActivityEvent.builder()
