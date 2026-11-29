@@ -55,6 +55,7 @@ services:
       - "5005:5005"   # Porta de debug
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      APP_MOCK_ERROR_ENABLED: ${APP_MOCK_ERROR_ENABLED:-false}
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SERVER_PORT: 8080
 

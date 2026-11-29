@@ -1,0 +1,136 @@
+package com.exemple.activity.controller;
+
+import com.exemple.activity.audit.AuditLogPublisher;
+import com.exemple.activity.crypto.ActivityTitleCipher;
+import com.exemple.activity.enums.KafkaConfigEnum;
+import com.exemple.activity.exception.DependencyUnavailableException;
+import com.exemple.activity.exception.GlobalExceptionHandler;
+import com.exemple.activity.logging.CorrelationContext;
+import com.exemple.activity.logging.CorrelationFilter;
+import com.exemple.activity.mapper.ActivityMapper;
+import com.exemple.activity.producer.ActivityEventPublisher;
+import com.exemple.activity.producer.ActivityProducer;
+import com.exemple.activity.repository.ActivityLogRepository;
+import com.exemple.activity.repository.ActivityRepository;
+import com.exemple.activity.service.ActivityService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mapstruct.factory.Mappers;
+import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestTemplate;
+
+import java.util.Base64;
+import java.util.Optional;
+
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
+
+class ActivityFailureIntegrationTest {
+
+    private final ActivityRepository repository = mock(ActivityRepository.class);
+    private final AuditLogPublisher audit = mock(AuditLogPublisher.class);
+    private final ActivityEventPublisher events = mock(ActivityEventPublisher.class);
+    private final ActivityProducer producer = mock(ActivityProducer.class);
+    private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    private final ActivityService service = new ActivityService(Mappers.getMapper(ActivityMapper.class),
+            new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32])), audit, events,
+            producer, repository, mock(ActivityLogRepository.class));
+    private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new ActivityController(service))
+            .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
+            .setControllerAdvice(new GlobalExceptionHandler(producer, mapper))
+            .addFilters(new CorrelationFilter())
+            .build();
+
+    @BeforeEach
+    void authenticate() {
+        Jwt jwt = Jwt.withTokenValue("token").header("alg", "none").subject("user-1").build();
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt));
+    }
+
+    @AfterEach
+    void clearAuthentication() {
+        SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void missingActivityReturns404AndOneReadAudit() throws Exception {
+        when(repository.findByIdAndUserId("private-id", "user-1")).thenReturn(Optional.empty());
+        mvc.perform(get("/activities/private-id"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.correlationId").isNotEmpty())
+                .andExpect(content().string(not(containsString("private-id"))));
+
+        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
+        verify(producer, times(1)).publishActivity(eq(KafkaConfigEnum.LOGS), message.capture());
+        var payload = mapper.readTree(message.getValue()).path("payload");
+        assertEquals("READ", payload.path("eventType").asText());
+        assertEquals("private-id", payload.path("activityId").asText());
+        assertEquals(404, payload.path("statusCode").asInt());
+        verifyNoInteractions(audit);
+    }
+
+    @Test
+    void repositoryConnectionFailureReturns503() throws Exception {
+        when(repository.findAllByUserId(eq("user-1"), any()))
+                .thenThrow(new DataAccessResourceFailureException("private database address"));
+        mvc.perform(get("/activities/all"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.status").value(503))
+                .andExpect(content().string(not(containsString("private database address"))));
+        verify(producer, times(1)).publishActivity(eq(KafkaConfigEnum.LOGS), anyString());
+    }
+
+    @Test
+    void kafkaFailureIncludesGeneratedIdInSingleAudit() throws Exception {
+        doThrow(new DependencyUnavailableException("private broker", new RuntimeException("secret")))
+                .when(events).publishCreate(eq("user-1"), any());
+        mvc.perform(post("/activities/create").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"atividade\", \"completed\":false}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.status").value(503))
+                .andExpect(content().string(not(containsString("private broker"))));
+
+        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
+        verify(producer, times(1)).publishActivity(eq(KafkaConfigEnum.LOGS), message.capture());
+        var payload = mapper.readTree(message.getValue()).path("payload");
+        assertEquals("CREATE", payload.path("eventType").asText());
+        assertFalse(payload.path("activityId").asText().isBlank());
+        assertEquals(503, payload.path("statusCode").asInt());
+        verifyNoInteractions(audit);
+    }
+
+    @Test
+    void upstreamNotFoundIsAServiceFailureNotMissingLocalActivity() throws Exception {
+        RestTemplate restTemplate = (RestTemplate) ReflectionTestUtils.getField(service, "restTemplate");
+        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
+        server.expect(requestTo("https://fakerestapi.azurewebsites.net/api/v1/Activities"))
+                .andRespond(withStatus(org.springframework.http.HttpStatus.NOT_FOUND).body("secret upstream body"));
+        mvc.perform(get("/activities"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.status").value(503))
+                .andExpect(content().string(not(containsString("secret upstream body"))));
+        server.verify();
+        verify(producer, times(1)).publishActivity(eq(KafkaConfigEnum.LOGS), anyString());
+    }
+}

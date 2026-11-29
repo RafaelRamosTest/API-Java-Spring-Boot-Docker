@@ -3,6 +3,7 @@ package com.exemple.activity.controller;
 
 import com.exemple.activity.audit.AuditRoute;
 import com.exemple.activity.dto.ActivityCreateRequest;
+import com.exemple.activity.dto.ActivityListResponse;
 import com.exemple.activity.dto.ActivityOperationResponse;
 import com.exemple.activity.dto.ActivityResponseExternal;
 import com.exemple.activity.dto.ActivityResponseInternal;
@@ -36,12 +37,12 @@ public class ActivityController {
     }
 
     @GetMapping("/all")
-    public List<ActivityResponseInternal> getAllActivities(
+    public ActivityListResponse getAllActivities(
             @AuthenticationPrincipal Jwt jwt,
             HttpServletRequest request) {
         String userId = jwt.getSubject(); // Captura o ID do usuário logado
         String route = AuditRoute.fromRequest(request);
-        return activityService.listAllActivitiesInternal(userId, route);
+        return new ActivityListResponse(activityService.listAllActivitiesInternal(userId, route));
     }
 
     @GetMapping("/{id}")

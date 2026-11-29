@@ -4,6 +4,8 @@ import com.exemple.activity.audit.AuditLogPublisher;
 import com.exemple.activity.crypto.ActivityTitleCipher;
 import com.exemple.activity.dto.*;
 import com.exemple.activity.enums.KafkaConfigEnum;
+import com.exemple.activity.exception.DependencyUnavailableException;
+import com.exemple.activity.exception.ResourceNotFoundException;
 import com.exemple.activity.mapper.ActivityMapper;
 import com.exemple.activity.model.Activity;
 import com.exemple.activity.model.ActivityLog;
@@ -13,11 +15,9 @@ import com.exemple.activity.repository.ActivityRepository;
 import com.exemple.activity.repository.ActivityLogRepository;
 import lombok.RequiredArgsConstructor; // 👈 Import do Lombok
 import org.springframework.data.domain.Sort;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
-import org.springframework.web.client.HttpStatusCodeException;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -49,70 +49,34 @@ public class ActivityService {
 
     // --- FLUXO DO GET ---
     public List<ActivityResponseExternal> listAllActivitiesExternal(String userId, String route) {
+        ResponseEntity<ActivityResponseExternal[]> responseEntity;
         try {
-            ResponseEntity<ActivityResponseExternal[]> responseEntity = restTemplate.getForEntity(url, ActivityResponseExternal[].class);
-
-            ActivityResponseExternal[] body = responseEntity.getBody();
-            List<ActivityResponseExternal> activities = body != null ? Arrays.asList(body) : Collections.emptyList();
-
-            auditLogPublisher.publishSuccess(userId, route, activities.size(), null);
-
-            System.out.println("✅ Consulta de atividades realizada com sucesso. Total: " + activities.size());
-            return activities;
-
-        } catch (HttpStatusCodeException e) {
-            System.err.println("❌ Erro HTTP " + e.getStatusCode().value() + " da API externa: " + e.getMessage());
-
-            auditLogPublisher.publishHttpErrorLog(e, userId, route);
-
-            throw e;
-
-        } catch (Exception e) {
-            System.err.println("❌ Erro de conexão/infraestrutura: " + e.getMessage());
-
-            auditLogPublisher.publishErrorLog(e, userId, route, "Falha na consulta ao banco");
-
-            throw e;
+            responseEntity = restTemplate.getForEntity(url, ActivityResponseExternal[].class);
+        } catch (RestClientException e) {
+            throw new DependencyUnavailableException("Falha ao consultar API externa", e);
         }
+        ActivityResponseExternal[] body = responseEntity.getBody();
+        List<ActivityResponseExternal> activities = body != null ? Arrays.asList(body) : Collections.emptyList();
+        auditLogPublisher.publishSuccess(userId, route, activities.size(), null);
+        logger.atInfo().addKeyValue("operation", "list_external_activities")
+                .addKeyValue("total", activities.size()).log("Activities retrieved");
+        return activities;
     }
 
     public List<ActivityResponseInternal> listAllActivitiesInternal(String userId, String route) {
-        try {
-            List<Activity> entities = activityRepository.findAllByUserId(
-                    userId,
-                    Sort.by(Sort.Direction.DESC, "timestamp")
-            );
-
-            List<ActivityResponseInternal> responseList = entities.stream()
-                    .map(this::toInternalResponse)
-                    .toList();
-
-            auditLogPublisher.publishSuccess(userId, route, responseList.size(), null);
-
-            System.out.println("✅ Consulta de atividades realizada com sucesso. Total: " + responseList.size());
-            return responseList;
-
-        } catch (HttpStatusCodeException e) {
-            System.err.println("❌ Erro HTTP " + e.getStatusCode().value() + " da API externa: " + e.getMessage());
-
-            auditLogPublisher.publishHttpErrorLog(e, userId, route);
-
-            throw e;
-
-        } catch (Exception e) {
-            System.err.println("❌ Erro ao consultar atividades no MongoDB: " + e.getMessage());
-            auditLogPublisher.publishErrorLog(e, userId, route, "Falha na consulta ao banco");
-
-            throw new RuntimeException("Erro ao buscar atividades no banco de dados", e);
-        }
+        List<Activity> entities = activityRepository.findAllByUserId(
+                userId, Sort.by(Sort.Direction.DESC, "timestamp"));
+        List<ActivityResponseInternal> responseList = entities.stream()
+                .map(this::toInternalResponse).toList();
+        auditLogPublisher.publishSuccess(userId, route, responseList.size(), null);
+        logger.atInfo().addKeyValue("operation", "list_internal_activities")
+                .addKeyValue("total", responseList.size()).log("Activities retrieved");
+        return responseList;
     }
 
     public ActivityResponseInternal getActivityById(String id, String userId, String route) {
         Activity activity = activityRepository.findByIdAndUserId(id, userId)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND,
-                        "Atividade não encontrada com ID: " + id
-                ));
+                .orElseThrow(ResourceNotFoundException::new);
 
         ActivityResponseInternal response = toInternalResponse(activity);
         auditLogPublisher.publishSuccess(userId, route, 1, id);
@@ -131,57 +95,33 @@ public class ActivityService {
         try {
             // 1. Evento do Domínio (Tópico ATIVIDADES -> Salva na coleção 'activities')
             activityEventPublisher.publishCreate(userId, createdActivity);
-        } catch (RuntimeException e) {
-            try {
-                auditLogPublisher.publishErrorLogCreate(e, userId, route, createdActivity.id());
-            } catch (RuntimeException auditException) {
-                e.addSuppressed(auditException);
-            }
-            throw new IllegalStateException("Falha ao confirmar o cadastro no Kafka", e);
+        } catch (DependencyUnavailableException e) {
+            throw new DependencyUnavailableException("Falha ao confirmar o cadastro no Kafka", e, createdActivity.id());
         }
 
-        publishAcceptedAudit(
-                () -> auditLogPublisher.publishAcceptedLogCreate(userId, route, createdActivity.id()),
-                createdActivity.id()
-        );
-        System.out.println("✅ Cadastro aceito pelo Kafka com ID: " + createdActivity.id());
+        publishAcceptedAudit(() -> auditLogPublisher.publishAcceptedLogCreate(userId, route, createdActivity.id()));
+        logger.atInfo().addKeyValue("operation", "create").log("Activity event confirmed");
         return createdActivity;
     }
 
     // --- FLUXO DO PUT ---
     public ActivityUpdateRequest updateActivity(String id, ActivityUpdateRequest request, String userId, String route) {
         activityRepository.findByIdAndUserId(id, userId)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND,
-                        "Atividade não encontrada com ID: " + id
-                ));
+                .orElseThrow(ResourceNotFoundException::new);
 
-        try {
-            // 1. Evento do Domínio (Tópico ATIVIDADES -> Atualiza na coleção 'activities')
-            activityEventPublisher.publishUpdate(userId, id, request);
-        } catch (RuntimeException e) {
-            try {
-                auditLogPublisher.publishErrorLogUpdate(e, userId, route, id);
-            } catch (RuntimeException auditException) {
-                e.addSuppressed(auditException);
-            }
-            throw new IllegalStateException("Falha ao confirmar a atualização no Kafka", e);
-        }
+        activityEventPublisher.publishUpdate(userId, id, request);
 
-        publishAcceptedAudit(
-                () -> auditLogPublisher.publishAcceptedLogUpdate(userId, route, id),
-                id
-        );
-        System.out.println("✅ Evento de atualização aceito pelo Kafka. ID: " + id);
+        publishAcceptedAudit(() -> auditLogPublisher.publishAcceptedLogUpdate(userId, route, id));
+        logger.atInfo().addKeyValue("operation", "update").log("Activity event confirmed");
         return request;
     }
 
-    private void publishAcceptedAudit(Runnable auditAction, String activityId) {
+    private void publishAcceptedAudit(Runnable auditAction) {
         try {
             auditAction.run();
         } catch (RuntimeException e) {
-            logger.error("Evento de atividade aceito pelo Kafka, mas falhou a publicação da auditoria. id={}",
-                    activityId, e);
+            logger.atError().addKeyValue("errorType", e.getClass().getName())
+                    .log("Activity event confirmed but audit publication failed");
         }
     }
 
@@ -208,12 +148,12 @@ public class ActivityService {
         activity.setTitle(null);
         activity.setEncryptedTitle(encryptedTitle);
         activityRepository.insert(activity);
-        System.out.println("✅ [MongoDB] Cadastro salvo na collection 'activities' para o usuário: " + activity.getUserId());
+        logger.atInfo().addKeyValue("operation", "create").log("Activity persisted");
     }
 
     public void saveLogKafka(ActivityLog log) {
         activityLogRepository.save(log);
-        System.out.println("✅ [MongoDB] Log de consulta salvo na collection 'activity_logs'");
+        logger.atInfo().addKeyValue("operation", "audit").log("Audit record persisted");
     }
 
     public void updateActivityKafka(ActivityEvent event, ActivityWritePayload dto) {
@@ -241,9 +181,7 @@ public class ActivityService {
 
         activityRepository.save(existingActivity);
 
-        System.out.println("✅ [MongoDB] Atividade atualizada com sucesso. ID: " + event.getId()
-                + " | Usuário: " + existingActivity.getUserId()
-                + " | Atualizado em: " + existingActivity.getTimestampUpdate());
+        logger.atInfo().addKeyValue("operation", "update").log("Activity persisted");
     }
 
     private String encryptedTitle(ActivityWritePayload payload, String id, String userId) {

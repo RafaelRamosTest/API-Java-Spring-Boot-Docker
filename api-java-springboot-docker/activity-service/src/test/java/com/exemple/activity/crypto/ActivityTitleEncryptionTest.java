@@ -7,6 +7,7 @@ import com.exemple.activity.dto.ActivityEvent;
 import com.exemple.activity.dto.ActivityUpdateRequest;
 import com.exemple.activity.dto.ActivityWritePayload;
 import com.exemple.activity.enums.KafkaConfigEnum;
+import com.exemple.activity.exception.ResourceNotFoundException;
 import com.exemple.activity.mapper.ActivityMapper;
 import com.exemple.activity.model.Activity;
 import com.exemple.activity.producer.ActivityEventPublisher;
@@ -63,7 +64,7 @@ class ActivityTitleEncryptionTest {
         when(repository.findAllByUserId(eq("user"), any(Sort.class))).thenReturn(List.of(saved));
         assertEquals("título particular", service.getActivityById(created.id(), "user", "GET").getTitle());
         assertEquals("título particular", service.listAllActivitiesInternal("user", "GET").get(0).getTitle());
-        assertThrows(ResponseStatusException.class,
+        assertThrows(ResourceNotFoundException.class,
                 () -> service.getActivityById(created.id(), "other-user", "GET"));
         assertThrows(IllegalStateException.class, () -> cipher.decrypt(saved.getEncryptedTitle(), created.id(), "other-user"));
     }

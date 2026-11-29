@@ -1,5 +1,6 @@
 package com.exemple.activity.service;
 
+import com.exemple.activity.exception.DependencyUnavailableException;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,13 +53,13 @@ public class Auth0ClientService {
             response = restTemplate.postForEntity(url, request, JsonNode.class);
         } catch (RestClientException e) {
             log.warn("Falha na solicitação de token ao Auth0 ({})", e.getClass().getSimpleName());
-            throw new IllegalStateException("Erro ao obter access_token do Auth0", e);
+            throw new DependencyUnavailableException("Erro ao obter access_token do Auth0", e);
         }
 
         JsonNode token = response.getBody() == null ? null : response.getBody().get("access_token");
         if (token == null || !token.isTextual() || token.asText().isBlank()) {
             log.warn("Resposta do Auth0 não contém access_token válido");
-            throw new IllegalStateException("Resposta inválida ao obter access_token do Auth0");
+            throw new DependencyUnavailableException("Resposta inválida ao obter access_token do Auth0", null);
         }
         return token.asText();
     }

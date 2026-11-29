@@ -1,20 +1,23 @@
 package com.exemple.activity.config;
 
+import com.exemple.activity.exception.SecurityErrorHandler;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.Customizer;
+import org.springframework.security.config.annotation.ObjectPostProcessor;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtDecoders;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 
 @Configuration
 @EnableMethodSecurity // <-- Adicione isso para ativar as anotações nos controllers
 public class SecurityConfig {
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, SecurityErrorHandler securityErrors) throws Exception {
         http
                 // 1. Desabilita o CSRF (essencial para APIs No Stateless)
                 .csrf(csrf -> csrf.disable())
@@ -26,7 +29,17 @@ public class SecurityConfig {
                 )
 
                 // 3. Configura o Resource Server usando os padrões do application.yml automático
-                .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()));
+                .exceptionHandling(errors -> errors.authenticationEntryPoint(securityErrors)
+                        .accessDeniedHandler(securityErrors))
+                .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults())
+                        .authenticationEntryPoint(securityErrors).accessDeniedHandler(securityErrors)
+                        .withObjectPostProcessor(new ObjectPostProcessor<BearerTokenAuthenticationFilter>() {
+                            @Override
+                            public <O extends BearerTokenAuthenticationFilter> O postProcess(O filter) {
+                                filter.setAuthenticationFailureHandler(securityErrors::commence);
+                                return filter;
+                            }
+                        }));
         // Esse bloco vazio jwt(withDefaults()) diz para o Spring usar o decoder automático do YML
 
         return http.build();

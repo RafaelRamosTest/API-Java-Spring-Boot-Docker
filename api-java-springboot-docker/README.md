@@ -60,6 +60,77 @@ sem deixar consumidores antigos processarem novos eventos.
 
 ## 📐 Arquitetura e Fluxo de Dados
 
+### Logs e correlação
+
+Os logs da aplicação usam níveis e campos estruturados no console. Cada requisição recebe um
+`X-Correlation-ID` UUID: um UUID válido enviado pelo cliente é reutilizado; caso contrário, um
+novo é gerado e retornado no mesmo cabeçalho da resposta. O método HTTP e a rota padronizada
+integram o contexto, sem parâmetros de URL. Eventos publicados no Kafka propagam o identificador
+no cabeçalho; mensagens antigas sem um identificador válido recebem um novo ao serem consumidas.
+O contexto é removido ao terminar o processamento para evitar associação entre requisições.
+
+Os logs operacionais adicionados não incluem tokens, payloads, identificadores de usuários ou
+mensagens de exceção. Logs de bibliotecas, dados de auditoria existentes e mensagens de DLT podem
+ter políticas e conteúdo diferentes; configure acesso e retenção adequados para esses destinos.
+
+### Respostas de erro
+
+Erros HTTP usam o formato `status`, `error`, `message` e `correlationId`. Por exemplo:
+
+```json
+{
+  "status": 404,
+  "error": "Atividade não encontrada",
+  "message": "A atividade solicitada não foi encontrada.",
+  "correlationId": "e34662d3-52b0-4c0a-b534-52355426fa90"
+}
+```
+
+Validação e corpo inválido retornam 400, recurso inexistente retorna 404, falhas identificadas
+de dependências retornam 503 e falhas inesperadas retornam 500 sem expor mensagens internas.
+Erros de autenticação e autorização seguem o mesmo formato com 401 ou 403, mantendo os cabeçalhos
+Bearer do Spring Security. A auditoria de falhas de controladores é publicada uma vez; falhas
+anteriores aos controladores, como autenticação, não produzem esse evento de auditoria.
+Clientes que dependiam das mensagens anteriores ou de códigos de falha externos devem se adaptar.
+
+### Simulação de erros no desenvolvimento
+
+Quando a configuração `app.mock-error.enabled=true` estiver ativada, independentemente do perfil,
+todos os endpoints dos controladores da aplicação aceitam o cabeçalho
+`X-Mock-Error: 500` ou `X-Mock-Error: 503` e retorna a resposta correspondente pelo mesmo
+tratamento global. As regras de autenticação permanecem: `/auth/token` é público e os endpoints
+de atividades exigem token válido. A simulação ocorre antes da validação do corpo e da execução
+do serviço, sem criar atividades nem solicitar tokens. O tratamento global ainda tenta
+publicar um evento de auditoria no Kafka, portanto use apenas ambiente de desenvolvimento isolado.
+Valores inválidos ou múltiplos retornam 400. Sem o cabeçalho, a operação segue o fluxo normal.
+Para rotas sem endpoint correspondente ou com a opção desativada, o cabeçalho não simula erro. A opção é desativada
+por padrão; nunca a habilite em produção, independentemente do perfil utilizado.
+
+Para ativar temporariamente no Docker, na pasta do `docker-compose.yml`:
+
+```powershell
+$env:APP_MOCK_ERROR_ENABLED = "true"
+docker compose up -d --build activity-service
+```
+
+Com um token válido em `$token`, por exemplo:
+
+```powershell
+curl.exe -i -X POST "http://localhost:8082/activities/create" `
+  -H "Authorization: Bearer $token" -H "Content-Type: application/json" `
+  -H "X-Mock-Error: 503" -d '{\"title\":\"Atividade exemplo\",\"completed\":false}'
+```
+
+Para desativar novamente, remova a variável do ambiente e recrie o container:
+
+```powershell
+Remove-Item Env:APP_MOCK_ERROR_ENABLED
+docker compose up -d --force-recreate activity-service
+```
+
+Certifique-se também de que `APP_MOCK_ERROR_ENABLED` não esteja definida como `true` no
+arquivo `.env` usado pelo Compose. Fora do Docker, configure essa variável no ambiente de execução.
+
 A arquitetura do projeto divide-se em dois fluxos principais monitorados, ambos blindados pela camada de filtros do Spring Security e centralizados pelo uso de **Enums de Configuração** para isolar as Strings de infraestrutura das regras de negócio.
 
 ### 1. Fluxo de Criação (POST)
@@ -100,6 +171,21 @@ O ID retornado no cadastro também deve ser usado no caminho do endpoint de atua
 As consultas internas (`GET /activities/all` e `GET /activities/{id}`) retornam somente atividades
 pertencentes ao usuário autenticado. `GET /activities` continua consultando a API externa compartilhada,
 que não oferece filtro por proprietário.
+
+`GET /activities/all` retorna um objeto com `totalActivities` e a lista `activities`. O total
+corresponde ao número de atividades retornadas para o usuário autenticado:
+
+```json
+{
+  "totalActivities": 1,
+  "activities": [
+    { "id": "123", "title": "Exemplo", "completed": false }
+  ]
+}
+```
+
+Quando não houver atividades, o total será `0` e a lista estará vazia. Essa resposta substitui
+o array retornado anteriormente; clientes desse endpoint devem ser atualizados para ler `activities`.
 
 ### Kafka: confirmação, reprocessamento e falhas
 

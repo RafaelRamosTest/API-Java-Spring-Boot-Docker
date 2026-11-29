@@ -10,6 +10,8 @@ import com.exemple.activity.model.ActivityLog;
 import com.exemple.activity.service.ActivityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
 
@@ -17,6 +19,7 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor // 👈 O Lombok gera o construtor automaticamente para todos os campos 'final'
 public class ActivityConsumer {
 
+    private static final Logger logger = LoggerFactory.getLogger(ActivityConsumer.class);
     private final ObjectMapper mapper;
     private final ActivityService activityService;
     private final ActivityMapper activityMapper; // 👈 Injeta o Mapper
@@ -38,7 +41,7 @@ public class ActivityConsumer {
                 Activity activity = activityMapper.activityEntity(event, createDto);
                 activity.setId(requireId(event));
                 activityService.saveActivityKafka(activity, createDto);
-                System.out.println("✅ [MongoDB] Atividade cadastrada com sucesso!");
+                logger.atInfo().addKeyValue("operation", "create").log("Activity event processed");
             }
             case UPDATE -> {
                 ActivityWritePayload updateDto = mapper.convertValue(
@@ -46,7 +49,7 @@ public class ActivityConsumer {
                         ActivityWritePayload.class
                 );
                 activityService.updateActivityKafka(event, updateDto);
-                System.out.println("✅ [MongoDB] Atividade atualizada com sucesso!");
+                logger.atInfo().addKeyValue("operation", "update").log("Activity event processed");
             }
             default -> throw new IllegalArgumentException(
                     "Tipo de evento não suportado no tópico de atividades: " + event.getEventType()
@@ -68,7 +71,7 @@ public class ActivityConsumer {
             log.setErrorMessage("Falha na operação");
         }
         activityService.saveLogKafka(log);
-        System.out.println("✅ Log salvo no activity_log com sucesso.");
+        logger.atInfo().addKeyValue("operation", "audit").log("Audit event processed");
     }
 
     private ActivityEvent readEvent(String message) {

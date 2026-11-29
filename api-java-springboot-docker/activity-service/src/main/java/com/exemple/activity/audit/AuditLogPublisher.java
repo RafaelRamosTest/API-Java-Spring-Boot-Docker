@@ -5,6 +5,8 @@ import com.exemple.activity.enums.KafkaConfigEnum;
 import com.exemple.activity.model.ActivityLog;
 import com.exemple.activity.producer.ActivityProducer;
 import io.hypersistence.tsid.TSID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpStatusCodeException;
 
@@ -13,6 +15,7 @@ import java.time.Instant;
 @Component
 public class AuditLogPublisher {
 
+    private static final Logger log = LoggerFactory.getLogger(AuditLogPublisher.class);
     private final ActivityProducer activityProducer;
 
     public AuditLogPublisher(ActivityProducer activityProducer) {
@@ -34,7 +37,7 @@ public class AuditLogPublisher {
                 .build();
 
         publishEvent(logId, successLog, ActivityEvent.EventType.CREATE);
-        System.out.println("✅ Evento de cadastro aceito pelo Kafka. ID: " + activityId);
+        log.atInfo().addKeyValue("operation", "audit_create").log("Audit event confirmed");
     }
 
     public void publishAcceptedLogUpdate(String userId, String route, String activityId) {
@@ -52,7 +55,7 @@ public class AuditLogPublisher {
                 .build();
 
         publishEvent(logId, successLog, ActivityEvent.EventType.UPDATE);
-        System.out.println("✅ Evento de atualização aceito pelo Kafka. ID: " + activityId);
+        log.atInfo().addKeyValue("operation", "audit_update").log("Audit event confirmed");
     }
 
     public void publishSuccess(String userId, String route, int totalRecords, String activityId) {
@@ -78,10 +81,10 @@ public class AuditLogPublisher {
         int httpStatus = 500;
         if (e instanceof HttpStatusCodeException httpEx) {
             httpStatus = httpEx.getStatusCode().value();
-            System.err.println("❌ Erro HTTP " + httpStatus);
-        } else {
-            System.err.println("❌ " + defaultErrorPrefix + ": " + e.getMessage());
         }
+        log.atWarn().addKeyValue("operation", "audit_read_error")
+                .addKeyValue("httpStatus", httpStatus)
+                .addKeyValue("errorType", e.getClass().getName()).log("Publishing error audit");
 
         String logId = String.valueOf(TSID.fast().toLong());
 
@@ -130,7 +133,8 @@ public class AuditLogPublisher {
     }
 
     public void publishErrorLogCreate(Exception e, String userId, String route, String activityId) {
-        System.err.println("❌ Erro ao publicar evento de cadastro: " + e.getMessage());
+        log.atError().addKeyValue("operation", "create")
+                .addKeyValue("errorType", e.getClass().getName()).log("Failed to publish activity event");
 
         String logId = String.valueOf(TSID.fast().toLong());
         ActivityLog errorLog = ActivityLog.builder()
@@ -150,7 +154,8 @@ public class AuditLogPublisher {
     }
 
     public void publishErrorLogUpdate(Exception e, String userId, String route, String activityId) {
-        System.err.println("❌ Erro ao processar atualização: " + e.getMessage());
+        log.atError().addKeyValue("operation", "update")
+                .addKeyValue("errorType", e.getClass().getName()).log("Failed to publish activity event");
 
         String logId = String.valueOf(TSID.fast().toLong());
         ActivityLog errorLog = ActivityLog.builder()

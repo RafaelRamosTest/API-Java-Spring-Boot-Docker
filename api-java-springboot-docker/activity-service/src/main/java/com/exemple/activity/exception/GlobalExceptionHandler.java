@@ -5,124 +5,157 @@ import com.exemple.activity.dto.ActivityEvent;
 import com.exemple.activity.enums.KafkaConfigEnum;
 import com.exemple.activity.model.ActivityLog;
 import com.exemple.activity.producer.ActivityProducer;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
-import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.TransientDataAccessResourceException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
-import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.context.request.ServletWebRequest;
+import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.servlet.HandlerMapping;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
-import javax.naming.ServiceUnavailableException;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.Map;
 
 @RestControllerAdvice
-@RequiredArgsConstructor
-public class GlobalExceptionHandler {
+public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
     private final ActivityProducer activityProducer;
     private final ObjectMapper mapper;
 
-    // Erros de Validação dos DTOs (@Valid / @NotBlank / @Size) - HTTP 400
-    @ExceptionHandler(MethodArgumentNotValidException.class)
-    public ResponseEntity<Object> handleValidationException(MethodArgumentNotValidException ex, HttpServletRequest request) {
-        String userId = authenticatedUserId();
-        String route = AuditRoute.fromRequest(request);
-        String errorMessage = ex.getBindingResult().getFieldError() != null
-                ? ex.getBindingResult().getFieldError().getDefaultMessage()
-                : "Erro de validação nos campos informados";
-
-        publishErrorLog(userId, route, HttpStatus.BAD_REQUEST.value());
-
-        Map<String, Object> body = new HashMap<>();
-        body.put("status", HttpStatus.BAD_REQUEST.value());
-        body.put("error", "Erro de Validação");
-        body.put("message", errorMessage);
-
-        return new ResponseEntity<>(body, HttpStatus.BAD_REQUEST);
+    public GlobalExceptionHandler(ActivityProducer activityProducer, ObjectMapper mapper) {
+        this.activityProducer = activityProducer;
+        this.mapper = mapper;
     }
 
-    @ExceptionHandler(ResponseStatusException.class)
-    public ResponseEntity<Object> handleResponseStatusException(ResponseStatusException ex) {
-        HttpStatus status = HttpStatus.valueOf(ex.getStatusCode().value());
-        Map<String, Object> body = new HashMap<>();
-        body.put("status", status.value());
-        body.put("error", status.getReasonPhrase());
-        body.put("message", ex.getReason());
-        return new ResponseEntity<>(body, status);
+    @ExceptionHandler(ResourceNotFoundException.class)
+    public ResponseEntity<Object> handleNotFound(ResourceNotFoundException ex, HttpServletRequest request) {
+        return respond(ex, request, HttpStatus.NOT_FOUND, "Atividade não encontrada",
+                "A atividade solicitada não foi encontrada.");
     }
 
-    // Serviço Indisponível - HTTP 503
-    @ExceptionHandler(ServiceUnavailableException.class)
-    public ResponseEntity<Object> handleServiceUnavailable(ServiceUnavailableException ex, HttpServletRequest request) {
-        String userId = authenticatedUserId();
-        String route = AuditRoute.fromRequest(request);
-
-        publishErrorLog(userId, route, HttpStatus.SERVICE_UNAVAILABLE.value());
-
-        Map<String, Object> body = new HashMap<>();
-        body.put("status", HttpStatus.SERVICE_UNAVAILABLE.value());
-        body.put("error", "Serviço indisponível");
-        body.put("message", ex.getMessage());
-
-        return new ResponseEntity<>(body, HttpStatus.SERVICE_UNAVAILABLE);
+    @ExceptionHandler(InvalidMockErrorException.class)
+    public ResponseEntity<Object> handleInvalidMockError(InvalidMockErrorException ex, HttpServletRequest request) {
+        return respond(ex, request, HttpStatus.BAD_REQUEST, "Requisição inválida",
+                "O cabeçalho X-Mock-Error deve ser 500 ou 503.");
     }
 
-    // Exceções genéricas - HTTP 500
+    @ExceptionHandler({DependencyUnavailableException.class, DataAccessResourceFailureException.class,
+            TransientDataAccessResourceException.class})
+    public ResponseEntity<Object> handleUnavailable(Exception ex, HttpServletRequest request) {
+        return respond(ex, request, HttpStatus.SERVICE_UNAVAILABLE, "Serviço indisponível",
+                "Não foi possível concluir a operação porque um serviço está indisponível.");
+    }
+
+    @ExceptionHandler({AccessDeniedException.class, AuthenticationException.class})
+    public void propagateSecurityExceptions(RuntimeException ex) {
+        throw ex;
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Object> handleInternalServerErrorException(Exception ex, HttpServletRequest request) {
-        String userId = authenticatedUserId();
-        String route = AuditRoute.fromRequest(request);
-
-        publishErrorLog(userId, route, HttpStatus.INTERNAL_SERVER_ERROR.value());
-
-        Map<String, Object> body = new HashMap<>();
-        body.put("status", HttpStatus.INTERNAL_SERVER_ERROR.value());
-        body.put("error", "Erro interno no servidor");
-        body.put("message", ex.getMessage());
-
-        return new ResponseEntity<>(body, HttpStatus.INTERNAL_SERVER_ERROR);
+        return respond(ex, request, HttpStatus.INTERNAL_SERVER_ERROR, "Erro interno no servidor",
+                "Não foi possível concluir a operação.");
     }
 
-    private void publishErrorLog(String userId, String route, int statusCode) {
-        try {
-            String logId = String.valueOf(io.hypersistence.tsid.TSID.fast().toLong());
-            ActivityLog errorLog = ActivityLog.builder()
-                    .id(logId)
-                    .eventType("CREATE")
-                    .userId(userId)
-                    .route(route)
-                    .timestamp(Instant.now())
-                    .statusCode(statusCode)
-                    .status("ERROR")
-                    .errorMessage("Falha na operação")
-                    .build();
-
-            ActivityEvent event = ActivityEvent.builder()
-                    .id(logId)
-                    .eventType(ActivityEvent.EventType.CREATE)
-                    .userId(userId)
-                    .payload(errorLog)
-                    .build();
-
-            activityProducer.publishActivity(KafkaConfigEnum.LOGS, mapper.writeValueAsString(event));
-        } catch (Exception e) {
-            System.err.println("❌ Erro ao publicar log de exceção no Kafka: " + e.getMessage());
+    @Override
+    protected ResponseEntity<Object> handleExceptionInternal(
+            Exception ex, Object body, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+        if (!(request instanceof ServletWebRequest servletRequest)) {
+            return super.handleExceptionInternal(ex, body, headers, status, request);
         }
+        String error;
+        String message;
+        if (ex instanceof MethodArgumentNotValidException) {
+            error = "Erro de validação";
+            message = "Os dados informados são inválidos.";
+        } else if (ex instanceof HttpMessageNotReadableException) {
+            error = "Requisição inválida";
+            message = "O corpo da requisição é inválido ou está ausente.";
+        } else if (status.value() == 404) {
+            error = "Recurso não encontrado";
+            message = "O recurso solicitado não foi encontrado.";
+        } else if (status.value() == 405) {
+            error = "Método não permitido";
+            message = "O método HTTP não é permitido para este recurso.";
+        } else if (status.value() == 415) {
+            error = "Tipo de conteúdo não suportado";
+            message = "O tipo de conteúdo da requisição não é suportado.";
+        } else if (status.value() == 503) {
+            error = "Serviço indisponível";
+            message = "Não foi possível concluir a operação porque um serviço está indisponível.";
+        } else if (status.is4xxClientError()) {
+            error = "Requisição inválida";
+            message = "Não foi possível processar a requisição.";
+        } else {
+            error = "Erro interno no servidor";
+            message = "Não foi possível concluir a operação.";
+        }
+        recordFailure(ex, servletRequest.getRequest(), status.value());
+        return new ResponseEntity<>(ApiError.of(status.value(), error, message), headers, status);
     }
 
-    private String authenticatedUserId() {
+    private ResponseEntity<Object> respond(Exception ex, HttpServletRequest request, HttpStatus status,
+                                            String error, String message) {
+        recordFailure(ex, request, status.value());
+        return ResponseEntity.status(status).body(ApiError.of(status.value(), error, message));
+    }
+
+    private void recordFailure(Exception ex, HttpServletRequest request, int statusCode) {
+        if (statusCode >= 500) {
+            log.atError().addKeyValue("httpStatus", statusCode)
+                    .addKeyValue("errorType", ex.getClass().getName()).log("HTTP request failed");
+        } else {
+            log.atWarn().addKeyValue("httpStatus", statusCode)
+                    .addKeyValue("errorType", ex.getClass().getName()).log("HTTP request failed");
+        }
+        publishErrorLog(request, ex, statusCode);
+    }
+
+    private void publishErrorLog(HttpServletRequest request, Exception exception, int statusCode) {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        if (authentication instanceof JwtAuthenticationToken jwtAuthentication) {
-            return jwtAuthentication.getToken().getSubject();
+        String userId = authentication instanceof JwtAuthenticationToken jwt ? jwt.getToken().getSubject() : null;
+        ActivityEvent.EventType eventType = switch (request.getMethod()) {
+            case "POST" -> ActivityEvent.EventType.CREATE;
+            case "PUT", "PATCH" -> ActivityEvent.EventType.UPDATE;
+            default -> ActivityEvent.EventType.READ;
+        };
+        String activityId = exception instanceof DependencyUnavailableException unavailable
+                ? unavailable.getActivityId() : null;
+        Object variables = request.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE);
+        if (activityId == null && variables instanceof Map<?, ?> map && map.get("id") instanceof String id) {
+            activityId = id;
         }
-        return null;
+
+        String logId = String.valueOf(io.hypersistence.tsid.TSID.fast().toLong());
+        ActivityLog errorLog = ActivityLog.builder()
+                .id(logId).activityId(activityId).eventType(eventType.name()).userId(userId)
+                .route(AuditRoute.fromRequest(request)).timestamp(Instant.now())
+                .statusCode(statusCode).status("ERROR").errorMessage("Falha na operação").build();
+        ActivityEvent event = ActivityEvent.builder()
+                .id(logId).eventType(eventType).userId(userId).payload(errorLog).build();
+        try {
+            activityProducer.publishActivity(KafkaConfigEnum.LOGS, mapper.writeValueAsString(event));
+        } catch (JsonProcessingException | RuntimeException e) {
+            log.atError().addKeyValue("httpStatus", statusCode)
+                    .addKeyValue("errorType", e.getClass().getName()).log("Failed to publish exception audit");
+        }
     }
 }
