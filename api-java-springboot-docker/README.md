@@ -69,9 +69,10 @@ integram o contexto, sem parâmetros de URL. Eventos publicados no Kafka propaga
 no cabeçalho; mensagens antigas sem um identificador válido recebem um novo ao serem consumidas.
 O contexto é removido ao terminar o processamento para evitar associação entre requisições.
 
-Os logs operacionais adicionados não incluem tokens, payloads, identificadores de usuários ou
-mensagens de exceção. Logs de bibliotecas, dados de auditoria existentes e mensagens de DLT podem
-ter políticas e conteúdo diferentes; configure acesso e retenção adequados para esses destinos.
+Os logs operacionais evitam registrar tokens, payloads e identificadores de usuários diretamente.
+Para erros HTTP 500, o handler registra a exceção e suas causas nos logs internos; suas mensagens
+podem conter dados sensíveis. Logs de bibliotecas, dados de auditoria existentes e mensagens de DLT
+podem ter políticas e conteúdo diferentes; configure acesso e retenção adequados para esses destinos.
 
 ### Respostas de erro
 
@@ -91,6 +92,8 @@ de dependências retornam 503 e falhas inesperadas retornam 500 sem expor mensag
 Erros de autenticação e autorização seguem o mesmo formato com 401 ou 403, mantendo os cabeçalhos
 Bearer do Spring Security. A auditoria de falhas de controladores é publicada uma vez; falhas
 anteriores aos controladores, como autenticação, não produzem esse evento de auditoria.
+Se a montagem, serialização ou publicação da auditoria falhar, o handler registra a falha e
+preserva a resposta original, mas o evento pode ser perdido.
 Clientes que dependiam das mensagens anteriores ou de códigos de falha externos devem se adaptar.
 
 ### Simulação de erros no desenvolvimento
@@ -246,17 +249,75 @@ com.exemple.activity/
 │   ├── ActivityProducer.java
 │   └── ActivityConsumer.java
 └── repository/              # Spring Data MongoDB Repositories
-🚀 Como Executar o ProjetoPré-requisitosTer o Docker e Docker Compose instalados na máquina.Ter o MongoDB instalado localmente na máquina hospedeira rodando na porta padrão 27017.1. Configurando as Variáveis de Ambiente (application.yml)Certifique-se de que a URI do MongoDB aponta para o gateway do Docker (host.docker.internal no Windows/Mac ou o IP da ponte no Linux) para furar o isolamento do container e salvar na sua máquina física:YAMLspring:
-  data:
-    mongodb:
-      uri: mongodb://host.docker.internal:27017/activity_db
-2. Subindo a Infraestrutura com Build LimpoComo o projeto utiliza bibliotecas específicas de tempo do Java 8 para o Jackson no Kafka, limpe os caches de imagens anteriores do Docker para compilar o Maven de forma íntegra:Bash# Derruba os containers limpando volumes antigos
-docker compose down -v
+```
 
-# Compila a aplicação ignorando caches de builds anteriores
-docker compose build --no-cache activity-service
+## Como executar
 
-# Sobe os serviços em segundo plano (API + Kafka + Zookeeper)
-docker compose up -d
-📡 Endpoints DisponíveisTipoEndpointDescriçãoProteçãoPOST/activities/createCria e publica uma nova atividade individualRequer JWT válidoGET/activitiesConsulta todas as atividades da API externa e gera log de auditoriaRequer JWT válido🔍 Monitoramento dos Dados (MongoDB Compass)Para visualizar as suas coleções povoadas em tempo real direto da sua máquina local:Abra o MongoDB Compass.Conecte-se à string padrão local do seu sistema operacional:Plaintextmongodb://localhost:27017/
-Navegue até o banco de dados activity_db.Monitore as coleções separadas:activities: Armazena registros individuais gerados pelo POST.activity_logs: Armazena metadados de auditoria das operações.
+As configurações comuns estão em `activity-service/src/main/resources/application.properties`,
+incluído no JAR. Variáveis de ambiente podem sobrescrever essas propriedades. Configure as
+credenciais do Auth0 e `ACTIVITY_ENCRYPTION_KEY` conforme as seções acima.
+
+### Docker Compose
+
+Na raiz do projeto, configure o `.env`, mantenha o MongoDB disponível na máquina hospedeira e
+execute:
+
+```powershell
+mvn clean package
+docker compose up -d --build
+```
+
+O Dockerfile copia o JAR gerado pelo Maven; é necessário executar `mvn clean package` novamente
+após alterações no código antes de reconstruir a imagem. O Compose usa o perfil `docker`, define
+`SERVER_PORT=8080`, `SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:29092` e
+`SPRING_DATA_MONGODB_URI=mongodb://host.docker.internal:27017/activity_db`. A API fica acessível
+na porta `8082` da máquina hospedeira. O MongoDB deve aceitar conexões provenientes do container.
+O Compose também inicia o Redis e configura `SPRING_DATA_REDIS_HOST=redis` para o serviço.
+O Redis é destinado somente ao desenvolvimento local: não possui autenticação ou TLS, sua porta
+`6379` é publicada apenas em `127.0.0.1` e seus dados não são persistidos em volume. Outros
+containers na mesma rede Docker também podem acessá-lo; não use essa configuração em produção.
+
+### Cache das consultas
+
+Os GETs de atividades usam Redis com validade de 24 horas e chaves isoladas por usuário.
+Os títulos são armazenados criptografados no cache; a auditoria continua sendo publicada em cada
+consulta, mesmo quando há um acerto no cache. Se o Redis estiver indisponível, a consulta usa
+MongoDB ou a API externa e registra a falha no log.
+
+Os cadastros e as alterações são processados assincronamente. Após a gravação no MongoDB, as
+entradas anteriores do usuário deixam de ser usadas; as chaves antigas expiram no Redis em até
+24 horas. A revisão usada para isso é persistida com cada atividade, portanto a invalidação
+independe de o Redis estar disponível no momento da gravação. Antes da persistência, uma consulta
+ainda pode retornar o estado anterior. O projeto não possui operação de exclusão implementada.
+
+Os dados da API externa podem mudar sem que haja escrita local; nesse caso, o cache pode manter
+dados antigos por até 24 horas. O cache interno consulta as revisões no MongoDB a cada leitura;
+não é um substituto para o banco. Todos os processos que gravam atividades devem atualizar sua
+revisão de cache junto com a gravação; versões antigas da aplicação e alterações diretas no MongoDB
+podem manter entradas desatualizadas até a expiração.
+
+### Execução local pela IDE ou Maven
+
+Inicie o MongoDB, o Kafka e o Redis acessíveis pela máquina hospedeira. Com o `.env` do Compose
+configurado, é possível iniciar Kafka, ZooKeeper e Redis com `docker compose up -d kafka redis`. O Kafka do
+Compose está acessível na máquina hospedeira em `localhost:9092`, padrão do `application.properties`.
+O Redis do Compose está disponível em `localhost:6379`, endereço padrão do Spring Boot.
+Para outro servidor local, configure `REDIS_HOST` e `REDIS_PORT`. Os tempos limite de conexão e
+operação podem ser ajustados por `REDIS_CONNECT_TIMEOUT` e `REDIS_TIMEOUT` (padrão: `2s`).
+Para usar o mesmo banco `activity_db` do Compose, defina no ambiente da IDE ou do PowerShell:
+
+```powershell
+$env:SPRING_DATA_MONGODB_URI = "mongodb://localhost:27017/activity_db"
+```
+
+Para outro Kafka, configure também `SPRING_KAFKA_BOOTSTRAP_SERVERS` com o endereço acessível
+pelo processo local. Defina as variáveis do Auth0 e `ACTIVITY_ENCRYPTION_KEY` no mesmo ambiente;
+o Spring Boot não carrega o arquivo `.env` automaticamente. Na raiz do projeto, execute:
+
+```powershell
+mvn -pl activity-service spring-boot:run
+```
+
+A aplicação local usa a porta `8082` por padrão; `SERVER_PORT` pode substituí-la. No MongoDB
+Compass, conecte-se a `mongodb://localhost:27017/` e consulte as coleções `activities` e
+`activity_logs` no banco configurado.

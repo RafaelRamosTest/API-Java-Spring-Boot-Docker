@@ -1,6 +1,7 @@
 package com.exemple.activity.crypto;
 
 import com.exemple.activity.audit.AuditLogPublisher;
+import com.exemple.activity.cache.ActivityCache;
 import com.exemple.activity.consumer.ActivityConsumer;
 import com.exemple.activity.dto.ActivityCreateRequest;
 import com.exemple.activity.dto.ActivityEvent;
@@ -38,7 +39,12 @@ class ActivityTitleEncryptionTest {
     private final ActivityRepository repository = mock(ActivityRepository.class);
     private final ActivityEventPublisher publisher = new ActivityEventPublisher(producer, cipher);
     private final ActivityService service = new ActivityService(mapper, cipher, mock(AuditLogPublisher.class),
-            publisher, producer, repository, mock(ActivityLogRepository.class));
+            publisher, producer, repository, mock(ActivityLogRepository.class),
+            new ActivityCache(mock(org.springframework.data.redis.core.StringRedisTemplate.class, invocation -> {
+                throw new org.springframework.dao.DataAccessResourceFailureException("Redis unavailable");
+            }),
+                    new ObjectMapper().registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule()),
+                    repository, cipher));
     private final ObjectMapper json = new ObjectMapper();
     private final ActivityConsumer consumer = new ActivityConsumer(json, service, mapper);
 

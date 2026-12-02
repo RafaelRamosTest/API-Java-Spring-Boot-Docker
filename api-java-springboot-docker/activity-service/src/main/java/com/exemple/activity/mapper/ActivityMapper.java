@@ -28,6 +28,7 @@ public interface ActivityMapper {
     @Mapping(target = "timestamp", expression = "java(Instant.now())")
     // Gera o timestamp da data/hora atual no momento da conversão para a última atualização do registro.
     @Mapping(target = "timestampUpdate", expression = "java(Instant.now())")
+    @Mapping(target = "cacheRevision", ignore = true)
     // Converte os dados do evento e do payload de escrita em uma entidade Activity.
     Activity activityEntity(ActivityEvent event, ActivityWritePayload dto);
 
@@ -66,6 +67,7 @@ public interface ActivityMapper {
     @Mapping(target = "eventType", expression = "java(event.getEventType() != null ? event.getEventType().name() : entity.getEventType())")
     // Sobrescreve o campo 'timestampUpdate' com a data e hora exatas de quando a atualização parcial foi executada.
     @Mapping(target = "timestampUpdate", expression = "java(Instant.now())")
+    @Mapping(target = "cacheRevision", ignore = true)
     // Aplica as alterações enviadas no DTO diretamente sobre uma instância já existente da entidade Activity (@MappingTarget).
     void updateEntityFromDto(ActivityEvent event, ActivityWritePayload dto, @MappingTarget Activity entity);
 

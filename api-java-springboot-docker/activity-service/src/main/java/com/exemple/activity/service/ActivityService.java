@@ -1,6 +1,7 @@
 package com.exemple.activity.service;
 
 import com.exemple.activity.audit.AuditLogPublisher;
+import com.exemple.activity.cache.ActivityCache;
 import com.exemple.activity.crypto.ActivityTitleCipher;
 import com.exemple.activity.dto.*;
 import com.exemple.activity.enums.KafkaConfigEnum;
@@ -28,6 +29,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Collections;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor // 👈 Gera o construtor automaticamente para todos os campos final
@@ -46,17 +48,20 @@ public class ActivityService {
     private final ActivityProducer activityProducer;
     private final ActivityRepository activityRepository;
     private final ActivityLogRepository activityLogRepository;
+    private final ActivityCache activityCache;
 
     // --- FLUXO DO GET ---
     public List<ActivityResponseExternal> listAllActivitiesExternal(String userId, String route) {
-        ResponseEntity<ActivityResponseExternal[]> responseEntity;
-        try {
-            responseEntity = restTemplate.getForEntity(url, ActivityResponseExternal[].class);
-        } catch (RestClientException e) {
-            throw new DependencyUnavailableException("Falha ao consultar API externa", e);
-        }
-        ActivityResponseExternal[] body = responseEntity.getBody();
-        List<ActivityResponseExternal> activities = body != null ? Arrays.asList(body) : Collections.emptyList();
+        List<ActivityResponseExternal> activities = activityCache.external(userId, () -> {
+            ResponseEntity<ActivityResponseExternal[]> responseEntity;
+            try {
+                responseEntity = restTemplate.getForEntity(url, ActivityResponseExternal[].class);
+            } catch (RestClientException e) {
+                throw new DependencyUnavailableException("Falha ao consultar API externa", e);
+            }
+            ActivityResponseExternal[] body = responseEntity.getBody();
+            return body != null ? Arrays.asList(body) : Collections.emptyList();
+        });
         auditLogPublisher.publishSuccess(userId, route, activities.size(), null);
         logger.atInfo().addKeyValue("operation", "list_external_activities")
                 .addKeyValue("total", activities.size()).log("Activities retrieved");
@@ -64,8 +69,8 @@ public class ActivityService {
     }
 
     public List<ActivityResponseInternal> listAllActivitiesInternal(String userId, String route) {
-        List<Activity> entities = activityRepository.findAllByUserId(
-                userId, Sort.by(Sort.Direction.DESC, "timestamp"));
+        List<Activity> entities = activityCache.internal(userId, "all", "", () ->
+                activityRepository.findAllByUserId(userId, Sort.by(Sort.Direction.DESC, "timestamp")));
         List<ActivityResponseInternal> responseList = entities.stream()
                 .map(this::toInternalResponse).toList();
         auditLogPublisher.publishSuccess(userId, route, responseList.size(), null);
@@ -75,8 +80,9 @@ public class ActivityService {
     }
 
     public ActivityResponseInternal getActivityById(String id, String userId, String route) {
-        Activity activity = activityRepository.findByIdAndUserId(id, userId)
-                .orElseThrow(ResourceNotFoundException::new);
+        Activity activity = activityCache.internal(userId, "id", id, () -> List.of(
+                activityRepository.findByIdAndUserId(id, userId)
+                        .orElseThrow(ResourceNotFoundException::new))).get(0);
 
         ActivityResponseInternal response = toInternalResponse(activity);
         auditLogPublisher.publishSuccess(userId, route, 1, id);
@@ -147,6 +153,7 @@ public class ActivityService {
         }
         activity.setTitle(null);
         activity.setEncryptedTitle(encryptedTitle);
+        activity.setCacheRevision(UUID.randomUUID().toString());
         activityRepository.insert(activity);
         logger.atInfo().addKeyValue("operation", "create").log("Activity persisted");
     }
@@ -179,6 +186,7 @@ public class ActivityService {
             existingActivity.setTitle(null);
         }
 
+        existingActivity.setCacheRevision(UUID.randomUUID().toString());
         activityRepository.save(existingActivity);
 
         logger.atInfo().addKeyValue("operation", "update").log("Activity persisted");

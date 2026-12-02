@@ -1,6 +1,7 @@
 package com.exemple.activity.audit;
 
 import com.exemple.activity.consumer.ActivityConsumer;
+import com.exemple.activity.cache.ActivityCache;
 import com.exemple.activity.crypto.ActivityTitleCipher;
 import com.exemple.activity.dto.ActivityCreateRequest;
 import com.exemple.activity.dto.ActivityEvent;
@@ -120,7 +121,11 @@ class AuditLogTest {
         ActivityService service = new ActivityService(Mappers.getMapper(ActivityMapper.class),
                 new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32])), publisher,
                 mock(ActivityEventPublisher.class), mock(ActivityProducer.class), repository,
-                mock(ActivityLogRepository.class));
+                mock(ActivityLogRepository.class), new ActivityCache(
+                        mock(org.springframework.data.redis.core.StringRedisTemplate.class, invocation -> {
+                            throw new org.springframework.dao.DataAccessResourceFailureException("Redis unavailable");
+                        }), mapper, repository,
+                        new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32]))));
 
         assertEquals("private title", service.getActivityById("activity-1", "user",
                 "GET /activities/{id}").getTitle());

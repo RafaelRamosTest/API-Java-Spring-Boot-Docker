@@ -1,6 +1,7 @@
 package com.exemple.activity.controller;
 
 import com.exemple.activity.audit.AuditLogPublisher;
+import com.exemple.activity.cache.ActivityCache;
 import com.exemple.activity.crypto.ActivityTitleCipher;
 import com.exemple.activity.enums.KafkaConfigEnum;
 import com.exemple.activity.exception.DependencyUnavailableException;
@@ -54,7 +55,11 @@ class ActivityFailureIntegrationTest {
     private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
     private final ActivityService service = new ActivityService(Mappers.getMapper(ActivityMapper.class),
             new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32])), audit, events,
-            producer, repository, mock(ActivityLogRepository.class));
+            producer, repository, mock(ActivityLogRepository.class),
+            new ActivityCache(mock(org.springframework.data.redis.core.StringRedisTemplate.class, invocation -> {
+                throw new org.springframework.dao.DataAccessResourceFailureException("Redis unavailable");
+            }), mapper, repository,
+                    new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32]))));
     private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new ActivityController(service))
             .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
             .setControllerAdvice(new GlobalExceptionHandler(producer, mapper))

@@ -77,35 +77,27 @@ Esta análise cobre as classes Java do serviço e as configurações diretamente
 ## Problemas prioritários e melhorias
 
 
-### 6. Auditoria, logging e tratamento de erros
-
-
-O handler global envia `ex.getMessage()` ao cliente em erros 500, o que pode revelar detalhes internos. 
-Retorne uma mensagem genérica ao cliente e mantenha detalhes técnicos apenas nos logs internos.
-
-O método `publishErrorLog` do handler captura qualquer exceção e só imprime uma mensagem. Evite esconder 
-falhas de auditoria silenciosamente: registre-as com logger e defina se uma falha de auditoria deve ou 
-não afetar a resposta principal.
-
 ### 7. Configuração e dependências
 
-O arquivo de propriedades do serviço está nomeado `aplication.properties`, em vez de `application.properties`. Corrija o nome se esse arquivo deve ser carregado pelo Spring Boot.
 
-Os arquivos YAML da raiz não são copiados explicitamente pelo `Dockerfile` para dentro da imagem/JAR. A execução parece depender principalmente de variáveis de ambiente; deixe essa estratégia clara e consistente para ambientes local e Docker.
 
-Use um `.env` local ignorado pelo Git para configurar o Compose. Não coloque credenciais no `.env.example`; mantenha nele apenas nomes de variáveis e valores demonstrativos.
-
-Verifique se o starter Redis e a ativação de cache são realmente necessários. Remova dependências e código legado apenas após confirmar que não há uso indireto.
+O Redis é utilizado no cache dos GETs, com validade de 24 horas. O README documenta a
+configuração local e as limitações da invalidação após persistência assíncrona.
 
 ### 8. Estrutura e manutenção
 
-`ActivityService` reúne chamadas HTTP, publicação de eventos, auditoria e operações de persistência dos consumidores. Considere separar responsabilidades — por exemplo, integração externa e persistência de eventos — quando isso melhorar os testes e a clareza sem criar abstrações desnecessárias.
+`ActivityService` reúne chamadas HTTP, publicação de eventos, auditoria e operações de persistência dos 
+consumidores. Considere separar responsabilidades — por exemplo, integração externa e persistência de 
+eventos — quando isso melhorar os testes e a clareza sem criar abstrações desnecessárias.
 
-Substitua URL externa fixa, nomes de tópicos e outros parâmetros de ambiente por propriedades configuráveis e validadas na inicialização.
+Substitua URL externa fixa, nomes de tópicos e outros parâmetros de ambiente por propriedades 
+configuráveis e validadas na inicialização.
 
-Inclua paginação na consulta local, limites explícitos na consulta externa e timeouts para chamadas HTTP. Considere `WebClient` ou configurar `RestTemplate` com timeout e tratamento apropriado.
+Inclua paginação na consulta local, limites explícitos na consulta externa e timeouts para chamadas HTTP. 
+Considere `WebClient` ou configurar `RestTemplate` com timeout e tratamento apropriado.
 
-Revise comentários antigos, comentários que repetem o nome das anotações e blocos de código comentados, removendo-os quando não tiverem valor histórico ou operacional.
+Revise comentários antigos, comentários que repetem o nome das anotações e blocos de código comentados, 
+removendo-os quando não tiverem valor histórico ou operacional.
 
 ## Roteiro sugerido de evolução
 

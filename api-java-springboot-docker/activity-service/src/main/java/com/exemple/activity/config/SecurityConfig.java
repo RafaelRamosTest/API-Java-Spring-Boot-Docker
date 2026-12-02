@@ -28,7 +28,7 @@ public class SecurityConfig {
                         .anyRequest().authenticated()              // Protege todo o resto
                 )
 
-                // 3. Configura o Resource Server usando os padrões do application.yml automático
+                // 3. Configura o Resource Server usando as propriedades do Spring Boot
                 .exceptionHandling(errors -> errors.authenticationEntryPoint(securityErrors)
                         .accessDeniedHandler(securityErrors))
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults())
@@ -40,7 +40,7 @@ public class SecurityConfig {
                                 return filter;
                             }
                         }));
-        // Esse bloco vazio jwt(withDefaults()) diz para o Spring usar o decoder automático do YML
+        // jwt(withDefaults()) usa o decoder configurado pelas propriedades do Spring Boot
 
         return http.build();
     }

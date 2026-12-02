@@ -120,16 +120,26 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     private void recordFailure(Exception ex, HttpServletRequest request, int statusCode) {
         if (statusCode >= 500) {
-            log.atError().addKeyValue("httpStatus", statusCode)
-                    .addKeyValue("errorType", ex.getClass().getName()).log("HTTP request failed");
+            var logEvent = log.atError().addKeyValue("httpStatus", statusCode)
+                    .addKeyValue("errorType", ex.getClass().getName());
+            if (statusCode == HttpStatus.INTERNAL_SERVER_ERROR.value()) {
+                logEvent.setCause(ex);
+            }
+            logEvent.log("HTTP request failed");
         } else {
             log.atWarn().addKeyValue("httpStatus", statusCode)
                     .addKeyValue("errorType", ex.getClass().getName()).log("HTTP request failed");
         }
-        publishErrorLog(request, ex, statusCode);
+        try {
+            publishErrorLog(request, ex, statusCode);
+        } catch (JsonProcessingException | RuntimeException e) {
+            log.atError().addKeyValue("httpStatus", statusCode)
+                    .addKeyValue("errorType", e.getClass().getName()).log("Failed to publish exception audit");
+        }
     }
 
-    private void publishErrorLog(HttpServletRequest request, Exception exception, int statusCode) {
+    private void publishErrorLog(HttpServletRequest request, Exception exception, int statusCode)
+            throws JsonProcessingException {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         String userId = authentication instanceof JwtAuthenticationToken jwt ? jwt.getToken().getSubject() : null;
         ActivityEvent.EventType eventType = switch (request.getMethod()) {
@@ -151,11 +161,6 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 .statusCode(statusCode).status("ERROR").errorMessage("Falha na operação").build();
         ActivityEvent event = ActivityEvent.builder()
                 .id(logId).eventType(eventType).userId(userId).payload(errorLog).build();
-        try {
-            activityProducer.publishActivity(KafkaConfigEnum.LOGS, mapper.writeValueAsString(event));
-        } catch (JsonProcessingException | RuntimeException e) {
-            log.atError().addKeyValue("httpStatus", statusCode)
-                    .addKeyValue("errorType", e.getClass().getName()).log("Failed to publish exception audit");
-        }
+        activityProducer.publishActivity(KafkaConfigEnum.LOGS, mapper.writeValueAsString(event));
     }
 }

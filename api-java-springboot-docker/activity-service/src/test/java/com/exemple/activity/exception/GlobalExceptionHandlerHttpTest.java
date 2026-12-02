@@ -1,8 +1,14 @@
 package com.exemple.activity.exception;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.PatternLayout;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.exemple.activity.enums.KafkaConfigEnum;
 import com.exemple.activity.logging.CorrelationContext;
 import com.exemple.activity.producer.ActivityProducer;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -12,8 +18,11 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Size;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -25,16 +34,23 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.util.Map;
+import java.util.Properties;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -105,16 +121,117 @@ class GlobalExceptionHandlerHttpTest {
 
     @Test
     void unexpectedErrorReturns500WithoutExceptionOrCause() throws Exception {
-        assertError(mvc.perform(get("/errors/unexpected").header(CorrelationContext.HEADER, CORRELATION_ID)),
-                500, "Erro interno no servidor", "Não foi possível concluir a operação.");
+        Logger logger = (Logger) LoggerFactory.getLogger(GlobalExceptionHandler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            assertError(mvc.perform(get("/errors/unexpected").header(CorrelationContext.HEADER, CORRELATION_ID)),
+                    500, "Erro interno no servidor", "Não foi possível concluir a operação.");
+            ILoggingEvent event = appender.list.stream()
+                    .filter(entry -> entry.getFormattedMessage().equals("HTTP request failed"))
+                    .findFirst().orElseThrow();
+            assertNotNull(event.getThrowableProxy());
+            assertEquals(SECRET, event.getThrowableProxy().getMessage());
+            assertNotNull(event.getThrowableProxy().getCause());
+            assertEquals(SECRET, event.getThrowableProxy().getCause().getMessage());
+            assertTrue(event.getMDCPropertyMap().containsValue(CORRELATION_ID));
+
+            Properties properties = new Properties();
+            try (var stream = getClass().getResourceAsStream("/application.properties")) {
+                properties.load(stream);
+            }
+            PatternLayout layout = new PatternLayout();
+            layout.setContext(logger.getLoggerContext());
+            layout.setPattern(properties.getProperty("logging.pattern.console"));
+            layout.start();
+            try {
+                assertTrue(layout.doLayout(event).contains(SECRET));
+            } finally {
+                layout.stop();
+            }
+            ArgumentCaptor<String> audit = ArgumentCaptor.forClass(String.class);
+            verify(producer).publishActivity(eq(KafkaConfigEnum.LOGS), audit.capture());
+            assertFalse(audit.getValue().contains(SECRET));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test
     void auditPublicationFailureDoesNotReplaceOriginalResponse() throws Exception {
         doThrow(new IllegalStateException(SECRET)).when(producer).publishActivity(eq(KafkaConfigEnum.LOGS), anyString());
-        assertError(mvc.perform(get("/errors/unexpected").header(CorrelationContext.HEADER, CORRELATION_ID)),
-                500, "Erro interno no servidor", "Não foi possível concluir a operação.");
-        verify(producer, times(1)).publishActivity(eq(KafkaConfigEnum.LOGS), anyString());
+        Logger logger = (Logger) LoggerFactory.getLogger(GlobalExceptionHandler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            assertError(mvc.perform(get("/errors/unexpected").header(CorrelationContext.HEADER, CORRELATION_ID)),
+                    500, "Erro interno no servidor", "Não foi possível concluir a operação.");
+            verify(producer, times(1)).publishActivity(eq(KafkaConfigEnum.LOGS), anyString());
+            assertAuditFailureLogged(appender, 500, IllegalStateException.class);
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    @Test
+    void auditConstructionFailureDoesNotReplaceOriginalResponse() {
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getMethod()).thenThrow(new IllegalStateException(SECRET));
+        Logger logger = (Logger) LoggerFactory.getLogger(GlobalExceptionHandler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            ResponseEntity<Object> response = new GlobalExceptionHandler(producer, mapper)
+                    .handleNotFound(new ResourceNotFoundException(), request);
+            assertEquals(404, response.getStatusCode().value());
+            assertEquals("A atividade solicitada não foi encontrada.", ((ApiError) response.getBody()).message());
+            verifyNoInteractions(producer);
+            assertAuditFailureLogged(appender, 404, IllegalStateException.class);
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    @Test
+    void auditSerializationFailureDoesNotReplaceOriginalResponse() throws Exception {
+        ObjectMapper failingMapper = mock(ObjectMapper.class);
+        when(failingMapper.writeValueAsString(any())).thenThrow(new JsonMappingException(null, SECRET));
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getMethod()).thenReturn("GET");
+        Logger logger = (Logger) LoggerFactory.getLogger(GlobalExceptionHandler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            ResponseEntity<Object> response = new GlobalExceptionHandler(producer, failingMapper)
+                    .handleNotFound(new ResourceNotFoundException(), request);
+            assertEquals(404, response.getStatusCode().value());
+            assertEquals("A atividade solicitada não foi encontrada.", ((ApiError) response.getBody()).message());
+            verifyNoInteractions(producer);
+            assertAuditFailureLogged(appender, 404, JsonMappingException.class);
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    private void assertAuditFailureLogged(ListAppender<ILoggingEvent> appender, int statusCode,
+                                          Class<? extends Exception> errorType) {
+        ILoggingEvent event = appender.list.stream()
+                .filter(entry -> entry.getFormattedMessage().equals("Failed to publish exception audit"))
+                .findFirst().orElseThrow();
+        assertEquals(Level.ERROR, event.getLevel());
+        assertTrue(event.getKeyValuePairs().stream().anyMatch(pair ->
+                pair.key.equals("httpStatus") && pair.value.equals(statusCode)));
+        assertTrue(event.getKeyValuePairs().stream().anyMatch(pair ->
+                pair.key.equals("errorType") && pair.value.equals(errorType.getName())));
+        assertFalse(event.getFormattedMessage().contains(SECRET));
     }
 
     @Test

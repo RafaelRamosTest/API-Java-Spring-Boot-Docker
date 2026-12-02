@@ -11,6 +11,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.env.StandardEnvironment;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -25,7 +26,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@WebMvcTest(controllers = ActivityController.class, properties = "AUTH0_DOMAIN=auth.example.com")
+@WebMvcTest(controllers = ActivityController.class,
+        properties = {"AUTH0_DOMAIN=auth.example.com", "app.mock-error.enabled=false"})
 @Import({SecurityConfig.class, SecurityErrorHandler.class, DevErrorSimulationConfig.class})
 @ActiveProfiles("docker")
 class DevErrorSimulationDisabledTest {
@@ -37,8 +39,17 @@ class DevErrorSimulationDisabledTest {
     @Test
     void simulationIsDisabledByDefaultAndRequiresExplicitEnablement() {
         ApplicationContextRunner contextRunner = new ApplicationContextRunner()
+                .withInitializer(context -> {
+                    context.getEnvironment().getPropertySources()
+                            .remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+                    context.getEnvironment().getPropertySources()
+                            .remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
+                })
                 .withUserConfiguration(DevErrorSimulationConfig.class);
-        contextRunner.run(context -> assertThat(context).doesNotHaveBean(DevErrorSimulationConfig.class));
+        contextRunner.run(context -> {
+            assertThat(context.getEnvironment().containsProperty("app.mock-error.enabled")).isFalse();
+            assertThat(context).doesNotHaveBean(DevErrorSimulationConfig.class);
+        });
         contextRunner.withPropertyValues("app.mock-error.enabled=false")
                 .run(context -> assertThat(context).doesNotHaveBean(DevErrorSimulationConfig.class));
         contextRunner.withPropertyValues("app.mock-error.enabled=true")

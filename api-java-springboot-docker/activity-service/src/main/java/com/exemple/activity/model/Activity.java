@@ -23,4 +23,5 @@ public class Activity {
     private String userId;
     private Instant timestamp;
     private Instant timestampUpdate;
+    private String cacheRevision;
 }
