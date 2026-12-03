@@ -284,17 +284,23 @@ Os títulos são armazenados criptografados no cache; a auditoria continua sendo
 consulta, mesmo quando há um acerto no cache. Se o Redis estiver indisponível, a consulta usa
 MongoDB ou a API externa e registra a falha no log.
 
-Os cadastros e as alterações são processados assincronamente. Após a gravação no MongoDB, as
-entradas anteriores do usuário deixam de ser usadas; as chaves antigas expiram no Redis em até
-24 horas. A revisão usada para isso é persistida com cada atividade, portanto a invalidação
-independe de o Redis estar disponível no momento da gravação. Antes da persistência, uma consulta
-ainda pode retornar o estado anterior. O projeto não possui operação de exclusão implementada.
+Cada atividade persistida tem uma revisão própria no MongoDB. O cache de uma consulta por ID usa
+essa revisão; após persistir uma atualização, a chave Redis da versão anterior daquele ID é
+removida, sem remover as chaves das demais atividades. Após persistir um cadastro ou atualização,
+o serviço também tenta remover a chave anterior da lista do usuário. As listas usam uma revisão
+coletiva calculada a partir dos IDs e revisões persistidos, tornando a entrada anterior inacessível
+mesmo se a remoção falhar. Chaves que não forem removidas expiram em até 24 horas. Uma leitura concorrente confere a revisão
+novamente e tenta novamente se o MongoDB mudou; após cinco mudanças durante a mesma consulta, a API
+responde 503 em vez de retornar um estado não confirmado. Cadastro não remove chaves de atividades existentes.
 
-Os dados da API externa podem mudar sem que haja escrita local; nesse caso, o cache pode manter
-dados antigos por até 24 horas. O cache interno consulta as revisões no MongoDB a cada leitura;
-não é um substituto para o banco. Todos os processos que gravam atividades devem atualizar sua
-revisão de cache junto com a gravação; versões antigas da aplicação e alterações diretas no MongoDB
-podem manter entradas desatualizadas até a expiração.
+O GET externo usa um cache separado e não é invalidado por cadastro ou atualização local. Seus
+dados podem mudar sem que haja escrita local; nesse caso, o cache pode manter dados antigos por até
+24 horas. As consultas internas leem as revisões no MongoDB primário a cada consulta, inclusive
+quando o Redis está indisponível; se a revisão não puder ser verificada, a consulta falha em vez de
+servir dados potencialmente antigos. Chaves v1/v2 não são varridas nem removidas em massa e podem
+expirar naturalmente em até 24 horas. Todos os processos que gravam atividades devem persistir uma
+nova revisão junto com cada cadastro ou alteração. O projeto não possui operação de exclusão
+implementada; uma eventual exclusão e recriação do mesmo ID deve gerar revisão nova.
 
 ### Execução local pela IDE ou Maven
 

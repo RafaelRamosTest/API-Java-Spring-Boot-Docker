@@ -114,9 +114,11 @@ class AuditLogTest {
         ActivityRepository repository = mock(ActivityRepository.class);
         Activity activity = new Activity();
         activity.setId("activity-1");
+        activity.setUserId("user");
         activity.setTitle("private title");
         activity.setCompleted(true);
         when(repository.findByIdAndUserId("activity-1", "user")).thenReturn(Optional.of(activity));
+        when(repository.findCacheRevisionByIdAndUserId("activity-1", "user")).thenReturn(Optional.of(activity));
         AuditLogPublisher publisher = mock(AuditLogPublisher.class);
         ActivityService service = new ActivityService(Mappers.getMapper(ActivityMapper.class),
                 new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32])), publisher,

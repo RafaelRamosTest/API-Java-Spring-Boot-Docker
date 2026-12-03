@@ -2,6 +2,8 @@ package com.exemple.activity.cache;
 
 import com.exemple.activity.crypto.ActivityTitleCipher;
 import com.exemple.activity.dto.ActivityResponseExternal;
+import com.exemple.activity.exception.DependencyUnavailableException;
+import com.exemple.activity.exception.ResourceNotFoundException;
 import com.exemple.activity.model.Activity;
 import com.exemple.activity.repository.ActivityRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -14,6 +16,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -28,6 +31,7 @@ import java.util.function.Supplier;
 public class ActivityCache {
     private static final Logger log = LoggerFactory.getLogger(ActivityCache.class);
     private static final Duration TTL = Duration.ofHours(24);
+    private static final int MAX_REVISION_RETRIES = 5;
     private static final TypeReference<List<Activity>> INTERNAL = new TypeReference<>() {};
     private static final TypeReference<List<ActivityResponseExternal>> EXTERNAL = new TypeReference<>() {};
     private final StringRedisTemplate redis;
@@ -45,71 +49,47 @@ public class ActivityCache {
 
     public List<Activity> internal(String user, String kind, String id, Supplier<List<Activity>> source) {
         requireUser(user);
-        String revision = revision(user);
-        String key = key(user, kind, id, revision);
-        List<Activity> cached = read(key, INTERNAL);
-        if (cached != null) {
-            try {
-                for (Activity activity : cached) {
-                    if (activity == null || !Objects.equals(user, activity.getUserId()) || activity.getTitle() != null
-                            || ("id".equals(kind) && !Objects.equals(id, activity.getId()))) {
-                        throw new IllegalArgumentException("Invalid cached activity");
-                    }
-                    if (activity.getEncryptedTitle() != null) {
-                        cipher.decrypt(activity.getEncryptedTitle(), activity.getId(), user);
-                    }
-                }
-                if (!"id".equals(kind) || cached.size() == 1) {
+        boolean itemQuery = "id".equals(kind);
+        if (!itemQuery && !"all".equals(kind)) {
+            throw new IllegalArgumentException("Unsupported internal activity query");
+        }
+
+        for (int attempt = 0; attempt < MAX_REVISION_RETRIES; attempt++) {
+            String revision = itemQuery ? itemRevision(user, id) : revision(user);
+            String key = itemQuery ? itemKey(user, id, revision) : listKey(user, revision);
+            List<Activity> cached = read(key, INTERNAL);
+            if (isValidInternalCache(cached, user, itemQuery, id, revision)) {
+                if (Objects.equals(revision, currentRevision(user, itemQuery, id))) {
                     return cached;
                 }
-            } catch (IllegalArgumentException | IllegalStateException e) {
-                log.warn("Invalid internal cache entry; consulting MongoDB ({})", e.getClass().getSimpleName());
+                continue;
             }
-        }
-        List<Activity> result = source.get();
-        // A read started before a write must not populate that write's generation.
-        if (revision.equals(revision(user)) && (!"id".equals(kind) || result.size() == 1)) {
-            List<Activity> protectedActivities = new ArrayList<>();
-            try {
-                for (Activity activity : result) {
-                    if (!Objects.equals(user, activity.getUserId())) {
-                        throw new IllegalArgumentException("Activity owner mismatch");
-                    }
-                    Activity copy = new Activity();
-                    copy.setId(activity.getId());
-                    copy.setUserId(user);
-                    copy.setCompleted(activity.getCompleted());
-                    copy.setEventType(activity.getEventType());
-                    copy.setTimestamp(activity.getTimestamp());
-                    copy.setTimestampUpdate(activity.getTimestampUpdate());
-                    copy.setCacheRevision(activity.getCacheRevision());
-                    String title = activity.getEncryptedTitle();
-                    if (title == null && activity.getTitle() != null) {
-                        title = cipher.encrypt(activity.getTitle(), activity.getId(), user);
-                    }
-                    copy.setEncryptedTitle(title);
-                    protectedActivities.add(copy);
-                }
-            } catch (IllegalArgumentException | IllegalStateException e) {
-                log.warn("Could not protect activities for caching ({})", e.getClass().getSimpleName());
+
+            List<Activity> result = source.get();
+            if (!Objects.equals(revision, currentRevision(user, itemQuery, id))) {
+                continue;
+            }
+            if (itemQuery && result.size() != 1) {
+                throw new ResourceNotFoundException();
+            }
+
+            List<Activity> protectedActivities = protectInternal(result, user);
+            if (protectedActivities != null) {
+                write(key, protectedActivities);
+            }
+            if (Objects.equals(revision, currentRevision(user, itemQuery, id))) {
                 return result;
             }
-            write(key, protectedActivities);
+            deleteCacheKey(key);
         }
-        return result;
+        throw new DependencyUnavailableException(
+                "A atividade foi alterada durante a consulta; tente novamente",
+                new IllegalStateException("Activity cache revision changed repeatedly"));
     }
 
     public List<ActivityResponseExternal> external(String user, Supplier<List<ActivityResponseExternal>> source) {
         requireUser(user);
-        String revision;
-        try {
-            revision = revision(user);
-        } catch (DataAccessException e) {
-            log.warn("MongoDB revision read failed; consulting external API without cache ({})",
-                    e.getClass().getSimpleName());
-            return source.get();
-        }
-        String key = key(user, "external", "", revision);
+        String key = externalKey(user);
         List<ActivityResponseExternal> cached = read(key, EXTERNAL);
         if (cached != null) {
             try {
@@ -118,26 +98,117 @@ public class ActivityCache {
                 log.warn("Invalid external cache entry; consulting API ({})", e.getClass().getSimpleName());
             }
         }
+
         List<ActivityResponseExternal> result = source.get();
-        String currentRevision;
         try {
-            currentRevision = revision(user);
-        } catch (DataAccessException e) {
-            log.warn("MongoDB revision recheck failed; skipping external cache write ({})",
-                    e.getClass().getSimpleName());
-            return result;
-        }
-        if (revision.equals(currentRevision)) {
-            List<ActivityResponseExternal> protectedActivities;
-            try {
-                protectedActivities = externalTitles(result, user, true);
-            } catch (IllegalArgumentException | IllegalStateException e) {
-                log.warn("Could not protect external activities for caching ({})", e.getClass().getSimpleName());
-                return result;
-            }
-            write(key, protectedActivities);
+            write(key, externalTitles(result, user, true));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            log.warn("Could not protect external activities for caching ({})", e.getClass().getSimpleName());
         }
         return result;
+    }
+
+    public void invalidateActivity(String user, String id, String previousRevision) {
+        requireUser(user);
+        deleteCacheKey(itemKey(user, id, revisionToken(previousRevision)));
+    }
+
+    public String listRevisionBeforeWrite(String user) {
+        requireUser(user);
+        try {
+            return revision(user);
+        } catch (DataAccessException e) {
+            log.warn("Could not capture list cache revision; old entries will expire ({})",
+                    e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    public void invalidateList(String user, String previousRevision) {
+        requireUser(user);
+        if (previousRevision != null) {
+            deleteCacheKey(listKey(user, previousRevision));
+        }
+    }
+
+    private String currentRevision(String user, boolean itemQuery, String id) {
+        return itemQuery ? itemRevision(user, id) : revision(user);
+    }
+
+    private String itemRevision(String user, String id) {
+        if (id == null || id.isBlank()) {
+            throw new IllegalArgumentException("Activity ID is required for item cache queries");
+        }
+        return repository.findCacheRevisionByIdAndUserId(id, user)
+                .map(activity -> revisionToken(activity.getCacheRevision()))
+                .orElseThrow(ResourceNotFoundException::new);
+    }
+
+    private String revisionToken(String revision) {
+        return revision == null ? "legacy:null" : revision;
+    }
+
+    private String revision(String user) {
+        List<Activity> revisions = repository.findCacheRevisionsByUserId(user, Sort.by("_id"));
+        List<String> parts = new ArrayList<>(revisions.size() * 2);
+        for (Activity activity : revisions) {
+            parts.add(activity.getId());
+            parts.add(activity.getCacheRevision());
+        }
+        return hash(parts.toArray(new String[0]));
+    }
+
+    private boolean isValidInternalCache(List<Activity> cached, String user, boolean itemQuery, String id,
+                                         String revision) {
+        if (cached == null || (itemQuery && cached.size() != 1)) {
+            return false;
+        }
+        try {
+            for (Activity activity : cached) {
+                if (activity == null || activity.getId() == null
+                        || !Objects.equals(user, activity.getUserId()) || activity.getTitle() != null
+                        || (itemQuery && (!Objects.equals(id, activity.getId())
+                        || !Objects.equals(revision, revisionToken(activity.getCacheRevision()))))) {
+                    return false;
+                }
+                if (activity.getEncryptedTitle() != null) {
+                    cipher.decrypt(activity.getEncryptedTitle(), activity.getId(), user);
+                }
+            }
+            return true;
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            log.warn("Invalid internal cache entry; consulting MongoDB ({})", e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private List<Activity> protectInternal(List<Activity> activities, String user) {
+        List<Activity> protectedActivities = new ArrayList<>();
+        try {
+            for (Activity activity : activities) {
+                if (activity == null || !Objects.equals(user, activity.getUserId()) || activity.getId() == null) {
+                    throw new IllegalArgumentException("Activity owner or ID mismatch");
+                }
+                Activity copy = new Activity();
+                copy.setId(activity.getId());
+                copy.setUserId(user);
+                copy.setCompleted(activity.getCompleted());
+                copy.setEventType(activity.getEventType());
+                copy.setTimestamp(activity.getTimestamp());
+                copy.setTimestampUpdate(activity.getTimestampUpdate());
+                copy.setCacheRevision(activity.getCacheRevision());
+                String title = activity.getEncryptedTitle();
+                if (title == null && activity.getTitle() != null) {
+                    title = cipher.encrypt(activity.getTitle(), activity.getId(), user);
+                }
+                copy.setEncryptedTitle(title);
+                protectedActivities.add(copy);
+            }
+            return protectedActivities;
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            log.warn("Could not protect activities for caching ({})", e.getClass().getSimpleName());
+            return null;
+        }
     }
 
     private List<ActivityResponseExternal> externalTitles(List<ActivityResponseExternal> input, String user,
@@ -158,27 +229,16 @@ public class ActivityCache {
         return result;
     }
 
-    private String revision(String user) {
-        // Each Mongo write replaces its document's revision atomically. Old Redis keys
-        // become unreachable without a Redis delete, including after process crashes.
-        List<Activity> revisions = repository.findCacheRevisionsByUserId(user, Sort.by("_id"));
-        List<String> parts = new ArrayList<>();
-        for (Activity activity : revisions) {
-            parts.add(activity.getId());
-            parts.add(activity.getCacheRevision());
-        }
-
-        return hash(parts.toArray(new String[0]));
+    private String listKey(String user, String revision) {
+        return "activities:v3:{" + hash(user) + "}:list:" + hash(revision);
     }
 
-    private void requireUser(String user) {
-        if (user == null || user.isBlank()) {
-            throw new IllegalArgumentException("userId is required for activity queries");
-        }
+    private String itemKey(String user, String id, String revision) {
+        return "activities:v3:{" + hash(user) + "}:item:" + hash(id, revision);
     }
 
-    private String key(String user, String kind, String id, String revision) {
-        return "activities:v1:" + hash(user, kind, id, revision);
+    private String externalKey(String user) {
+        return "activities:v3:{" + hash(user) + "}:external";
     }
 
     private String hash(String... values) {
@@ -190,7 +250,7 @@ public class ActivityCache {
                 } else {
                     byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
                     digest.update((byte) 1);
-                    digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.length).array());
+                    digest.update(ByteBuffer.allocate(4).putInt(bytes.length).array());
                     digest.update(bytes);
                 }
             }
@@ -215,6 +275,21 @@ public class ActivityCache {
             redis.opsForValue().set(key, json.writeValueAsString(value), TTL);
         } catch (DataAccessException | JsonProcessingException e) {
             log.warn("Redis cache write failed; using primary source ({})", e.getClass().getSimpleName());
+        }
+    }
+
+    private void deleteCacheKey(String key) {
+        try {
+            redis.delete(key);
+        } catch (DataAccessException e) {
+            log.warn("Redis cache cleanup failed; the new Mongo revision makes the old key unreachable ({})",
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    private void requireUser(String user) {
+        if (user == null || user.isBlank()) {
+            throw new IllegalArgumentException("userId is required for activity queries");
         }
     }
 }

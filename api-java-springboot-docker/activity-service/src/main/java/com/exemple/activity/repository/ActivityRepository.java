@@ -15,6 +15,9 @@ public interface ActivityRepository extends MongoRepository<Activity, String> {
 
     Optional<Activity> findByIdAndUserId(String id, String userId);
 
+    @Query(value = "{ '_id': ?0, 'userId': ?1 }", fields = "{ '_id': 1, 'cacheRevision': 1 }")
+    Optional<Activity> findCacheRevisionByIdAndUserId(String id, String userId);
+
     @Query(value = "{ 'userId': ?0 }", fields = "{ '_id': 1, 'cacheRevision': 1 }")
     List<Activity> findCacheRevisionsByUserId(String userId, Sort sort);
 }

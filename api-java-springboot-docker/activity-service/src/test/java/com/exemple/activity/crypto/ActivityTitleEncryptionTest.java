@@ -67,6 +67,7 @@ class ActivityTitleEncryptionTest {
         assertNotNull(saved.getEncryptedTitle());
         assertFalse(saved.getEncryptedTitle().contains("título particular"));
         when(repository.findByIdAndUserId(created.id(), "user")).thenReturn(Optional.of(saved));
+        when(repository.findCacheRevisionByIdAndUserId(created.id(), "user")).thenReturn(Optional.of(saved));
         when(repository.findAllByUserId(eq("user"), any(Sort.class))).thenReturn(List.of(saved));
         assertEquals("título particular", service.getActivityById(created.id(), "user", "GET").getTitle());
         assertEquals("título particular", service.listAllActivitiesInternal("user", "GET").get(0).getTitle());
@@ -83,6 +84,7 @@ class ActivityTitleEncryptionTest {
         legacy.setTitle("old title");
         legacy.setCompleted(false);
         when(repository.findByIdAndUserId("activity-1", "user")).thenReturn(Optional.of(legacy));
+        when(repository.findCacheRevisionByIdAndUserId("activity-1", "user")).thenReturn(Optional.of(legacy));
         assertEquals("old title", service.getActivityById("activity-1", "user", "GET").getTitle());
 
         service.updateActivity("activity-1", new ActivityUpdateRequest("new private title", true), "user", "PUT");
@@ -107,6 +109,7 @@ class ActivityTitleEncryptionTest {
         old.setUserId("user");
         old.setTitle("legacy");
         when(repository.findByIdAndUserId("old", "user")).thenReturn(Optional.of(old));
+        when(repository.findCacheRevisionByIdAndUserId("old", "user")).thenReturn(Optional.of(old));
         service.updateActivityKafka(ActivityEvent.builder().id("old").userId("user")
                 .eventType(ActivityEvent.EventType.UPDATE).build(), new ActivityWritePayload(null, null, true));
         assertNull(old.getTitle());

@@ -151,10 +151,12 @@ public class ActivityService {
         if (encryptedTitle == null) {
             throw new IllegalArgumentException("Evento de cadastro sem título");
         }
+        String previousListRevision = activityCache.listRevisionBeforeWrite(activity.getUserId());
         activity.setTitle(null);
         activity.setEncryptedTitle(encryptedTitle);
         activity.setCacheRevision(UUID.randomUUID().toString());
         activityRepository.insert(activity);
+        activityCache.invalidateList(activity.getUserId(), previousListRevision);
         logger.atInfo().addKeyValue("operation", "create").log("Activity persisted");
     }
 
@@ -180,6 +182,8 @@ public class ActivityService {
                 && existingActivity.getTitle() != null) {
             encryptedTitle = titleCipher.encrypt(existingActivity.getTitle(), event.getId(), event.getUserId());
         }
+        String previousRevision = existingActivity.getCacheRevision();
+        String previousListRevision = activityCache.listRevisionBeforeWrite(event.getUserId());
         activityMapper.updateEntityFromDto(event, dto, existingActivity);
         if (encryptedTitle != null) {
             existingActivity.setEncryptedTitle(encryptedTitle);
@@ -188,6 +192,8 @@ public class ActivityService {
 
         existingActivity.setCacheRevision(UUID.randomUUID().toString());
         activityRepository.save(existingActivity);
+        activityCache.invalidateActivity(event.getUserId(), event.getId(), previousRevision);
+        activityCache.invalidateList(event.getUserId(), previousListRevision);
 
         logger.atInfo().addKeyValue("operation", "update").log("Activity persisted");
     }
