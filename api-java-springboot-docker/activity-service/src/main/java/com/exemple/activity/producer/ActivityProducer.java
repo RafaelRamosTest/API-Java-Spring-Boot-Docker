@@ -2,6 +2,7 @@
 package com.exemple.activity.producer;
 
 import com.exemple.activity.dto.ActivityEvent;
+import com.exemple.activity.config.KafkaSettings;
 import com.exemple.activity.enums.KafkaConfigEnum;
 import com.exemple.activity.exception.DependencyUnavailableException;
 import com.exemple.activity.logging.CorrelationContext;
@@ -15,9 +16,7 @@ import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
-import org.springframework.beans.factory.annotation.Value;
 
-import java.time.Duration;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -30,15 +29,15 @@ public class ActivityProducer {
     private static final Logger log = LoggerFactory.getLogger(ActivityProducer.class);
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final ObjectMapper mapper;
-    private final Duration sendTimeout;
+    private final KafkaSettings settings;
 
     public ActivityProducer(
             KafkaTemplate<String, String> kafkaTemplate,
             ObjectMapper mapper,
-            @Value("${app.kafka.producer.send-timeout:10s}") Duration sendTimeout) {
+            KafkaSettings settings) {
         this.kafkaTemplate = kafkaTemplate;
         this.mapper = mapper;
-        this.sendTimeout = sendTimeout;
+        this.settings = settings;
     }
 
     // Recebe o tópico por parâmetro dinamicamente
@@ -56,7 +55,7 @@ public class ActivityProducer {
 
         send(config, event.getId(), jsonMessage);
         log.atInfo().addKeyValue("eventType", event.getEventType())
-                .addKeyValue("topic", config.getTopic()).log("Kafka event confirmed");
+                .addKeyValue("topic", settings.topic(config)).log("Kafka event confirmed");
     }
 
     private void send(KafkaConfigEnum config, String key, String payload) {
@@ -68,7 +67,7 @@ public class ActivityProducer {
     }
 
     private ProducerRecord<String, String> record(KafkaConfigEnum config, String key, String payload) {
-        ProducerRecord<String, String> record = new ProducerRecord<>(config.getTopic(), key, payload);
+        ProducerRecord<String, String> record = new ProducerRecord<>(settings.topic(config), key, payload);
         String correlationId = MDC.get(CorrelationContext.MDC_KEY);
         if (correlationId != null) {
             record.headers().add(CorrelationContext.HEADER,
@@ -81,13 +80,13 @@ public class ActivityProducer {
             CompletableFuture<SendResult<String, String>> sendResult,
             KafkaConfigEnum config) {
         try {
-            sendResult.get(sendTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            sendResult.get(settings.sendTimeout().toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new DependencyUnavailableException("Publicação interrompida no tópico " + config.getTopic(), e);
+            throw new DependencyUnavailableException("Publicação interrompida no tópico " + settings.topic(config), e);
         } catch (ExecutionException | TimeoutException e) {
             throw new DependencyUnavailableException("Não foi possível confirmar publicação no tópico "
-                    + config.getTopic(), e);
+                    + settings.topic(config), e);
         }
     }
 }

@@ -15,7 +15,9 @@ import com.exemple.activity.producer.ActivityEventPublisher;
 import com.exemple.activity.producer.ActivityProducer;
 import com.exemple.activity.repository.ActivityLogRepository;
 import com.exemple.activity.repository.ActivityRepository;
+import com.exemple.activity.service.ActivityKafkaPersistenceService;
 import com.exemple.activity.service.ActivityService;
+import com.exemple.activity.service.ExternalActivityClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mapstruct.factory.Mappers;
@@ -38,15 +40,18 @@ class ActivityTitleEncryptionTest {
     private final ActivityProducer producer = mock(ActivityProducer.class);
     private final ActivityRepository repository = mock(ActivityRepository.class);
     private final ActivityEventPublisher publisher = new ActivityEventPublisher(producer, cipher);
-    private final ActivityService service = new ActivityService(mapper, cipher, mock(AuditLogPublisher.class),
-            publisher, producer, repository, mock(ActivityLogRepository.class),
-            new ActivityCache(mock(org.springframework.data.redis.core.StringRedisTemplate.class, invocation -> {
+    private final ActivityCache cache = new ActivityCache(
+            mock(org.springframework.data.redis.core.StringRedisTemplate.class, invocation -> {
                 throw new org.springframework.dao.DataAccessResourceFailureException("Redis unavailable");
             }),
                     new ObjectMapper().registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule()),
-                    repository, cipher));
+                    repository, cipher);
+    private final ActivityService service = new ActivityService(mapper, cipher, mock(AuditLogPublisher.class),
+            publisher, repository, cache, mock(ExternalActivityClient.class));
+    private final ActivityKafkaPersistenceService persistence = new ActivityKafkaPersistenceService(
+            mapper, cipher, repository, mock(ActivityLogRepository.class), cache);
     private final ObjectMapper json = new ObjectMapper();
-    private final ActivityConsumer consumer = new ActivityConsumer(json, service, mapper);
+    private final ActivityConsumer consumer = new ActivityConsumer(json, persistence, mapper);
 
     @Test
     void encryptsCreateBeforePublishingAndReturnsTitleOnlyOnAuthorizedReads() throws Exception {
@@ -68,9 +73,11 @@ class ActivityTitleEncryptionTest {
         assertFalse(saved.getEncryptedTitle().contains("título particular"));
         when(repository.findByIdAndUserId(created.id(), "user")).thenReturn(Optional.of(saved));
         when(repository.findCacheRevisionByIdAndUserId(created.id(), "user")).thenReturn(Optional.of(saved));
-        when(repository.findAllByUserId(eq("user"), any(Sort.class))).thenReturn(List.of(saved));
+        when(repository.findCacheRevisionsByUserId(eq("user"), any(Sort.class))).thenReturn(List.of(saved));
+        when(repository.findAllByUserId(eq("user"), any(org.springframework.data.domain.Pageable.class))).thenReturn(List.of(saved));
         assertEquals("título particular", service.getActivityById(created.id(), "user", "GET").getTitle());
-        assertEquals("título particular", service.listAllActivitiesInternal("user", "GET").get(0).getTitle());
+        assertEquals("título particular",
+                service.listAllActivitiesInternal("user", "GET", 0).activities().get(0).getTitle());
         assertThrows(ResourceNotFoundException.class,
                 () -> service.getActivityById(created.id(), "other-user", "GET"));
         assertThrows(IllegalStateException.class, () -> cipher.decrypt(saved.getEncryptedTitle(), created.id(), "other-user"));
@@ -110,7 +117,7 @@ class ActivityTitleEncryptionTest {
         old.setTitle("legacy");
         when(repository.findByIdAndUserId("old", "user")).thenReturn(Optional.of(old));
         when(repository.findCacheRevisionByIdAndUserId("old", "user")).thenReturn(Optional.of(old));
-        service.updateActivityKafka(ActivityEvent.builder().id("old").userId("user")
+        persistence.updateActivityKafka(ActivityEvent.builder().id("old").userId("user")
                 .eventType(ActivityEvent.EventType.UPDATE).build(), new ActivityWritePayload(null, null, true));
         assertNull(old.getTitle());
         assertEquals("legacy", cipher.decrypt(old.getEncryptedTitle(), "old", "user"));

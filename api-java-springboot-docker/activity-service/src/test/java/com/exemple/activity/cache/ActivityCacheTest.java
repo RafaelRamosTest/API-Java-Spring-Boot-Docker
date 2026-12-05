@@ -10,10 +10,11 @@ import com.exemple.activity.exception.ResourceNotFoundException;
 import com.exemple.activity.mapper.ActivityMapper;
 import com.exemple.activity.model.Activity;
 import com.exemple.activity.producer.ActivityEventPublisher;
-import com.exemple.activity.producer.ActivityProducer;
 import com.exemple.activity.repository.ActivityLogRepository;
 import com.exemple.activity.repository.ActivityRepository;
+import com.exemple.activity.service.ActivityKafkaPersistenceService;
 import com.exemple.activity.service.ActivityService;
+import com.exemple.activity.service.ExternalActivityClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,7 +24,6 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
 
@@ -101,8 +101,6 @@ class ActivityCacheTest {
                         .findFirst());
         when(repository.findById(anyString())).thenAnswer(invocation -> documents.stream()
                 .filter(item -> invocation.getArgument(0).equals(item.getId())).findFirst());
-        when(repository.findAllByUserId(anyString(), any(Sort.class))).thenAnswer(invocation -> documents.stream()
-                .filter(item -> invocation.getArgument(0).equals(item.getUserId())).toList());
         doAnswer(invocation -> {
             Activity activity = invocation.getArgument(0);
             documents.add(activity);
@@ -150,7 +148,7 @@ class ActivityCacheTest {
         String otherItemKey = itemKeyFor("b");
         String bobItemKey = itemKeyFor("c");
 
-        ActivityService service = service();
+        ActivityKafkaPersistenceService service = persistence();
         service.updateActivityKafka(updateEvent("a", "alice"), new ActivityWritePayload("new title", null, true));
 
         assertFalse(stored.containsKey(oldItemKey));
@@ -160,7 +158,7 @@ class ActivityCacheTest {
         assertTrue(stored.containsKey(aliceExternalKey));
         verify(redis).delete(oldItemKey);
         verify(redis).delete(oldListKey);
-        verify(redis, times(2)).delete(anyString());
+        verify(redis, times(3)).delete(anyString());
         var persistenceThenCleanup = inOrder(repository, redis);
         persistenceThenCleanup.verify(repository).save(aliceActivity);
         persistenceThenCleanup.verify(redis).delete(oldItemKey);
@@ -180,11 +178,11 @@ class ActivityCacheTest {
         String oldItemKey = itemKeyFor("a");
 
         Activity created = activity("new", "alice", null, null);
-        ActivityService service = service();
+        ActivityKafkaPersistenceService service = persistence();
         service.saveActivityKafka(created, new ActivityWritePayload("created", null, true));
 
         verify(redis).delete(oldListKey);
-        verify(redis, times(1)).delete(anyString());
+        verify(redis, times(2)).delete(anyString());
         assertFalse(stored.containsKey(oldListKey));
         assertTrue(stored.containsKey(oldItemKey));
         assertEquals(previousKeyCount - 1, stored.size());
@@ -254,7 +252,7 @@ class ActivityCacheTest {
     void cleanupFailureDoesNotFailWriteAndOldListIsNotUsed() {
         cache.internal("alice", "all", "", () -> List.of(aliceActivity));
         redisUnavailable.set(true);
-        service().updateActivityKafka(updateEvent("a", "alice"),
+        persistence().updateActivityKafka(updateEvent("a", "alice"),
                 new ActivityWritePayload("new title", null, true));
         redisUnavailable.set(false);
 
@@ -268,7 +266,7 @@ class ActivityCacheTest {
         cache.internal("alice", "all", "", () -> List.of(aliceActivity));
         when(repository.save(any(Activity.class))).thenThrow(new DataAccessResourceFailureException("mongo offline"));
         assertThrows(DataAccessResourceFailureException.class, () ->
-                service().updateActivityKafka(updateEvent("a", "alice"),
+                persistence().updateActivityKafka(updateEvent("a", "alice"),
                         new ActivityWritePayload("new title", null, true)));
         verify(redis, never()).delete(anyString());
         assertEquals(1, stored.size());
@@ -279,8 +277,8 @@ class ActivityCacheTest {
         when(repository.findCacheRevisionsByUserId(eq("alice"), any(Sort.class)))
                 .thenThrow(new DataAccessResourceFailureException("revision unavailable"));
         Activity created = activity("new", "alice", null, null);
-        service().saveActivityKafka(created, new ActivityWritePayload("created", null, true));
-        service().updateActivityKafka(updateEvent("a", "alice"),
+        persistence().saveActivityKafka(created, new ActivityWritePayload("created", null, true));
+        persistence().updateActivityKafka(updateEvent("a", "alice"),
                 new ActivityWritePayload("updated", null, true));
         verify(repository).insert(created);
         verify(repository).save(aliceActivity);
@@ -293,7 +291,7 @@ class ActivityCacheTest {
         when(repository.insert(any(Activity.class))).thenThrow(new DataAccessResourceFailureException("mongo offline"));
         Activity created = activity("new", "alice", null, null);
         assertThrows(DataAccessResourceFailureException.class,
-                () -> service().saveActivityKafka(created, new ActivityWritePayload("created", null, true)));
+                () -> persistence().saveActivityKafka(created, new ActivityWritePayload("created", null, true)));
         verify(redis, never()).delete(anyString());
         assertEquals(1, stored.size());
     }
@@ -362,7 +360,7 @@ class ActivityCacheTest {
         stored.put(oldV1Key, "legacy");
         stored.put(oldV2Key, "legacy");
 
-        service().updateActivityKafka(updateEvent("a", "alice"),
+        persistence().updateActivityKafka(updateEvent("a", "alice"),
                 new ActivityWritePayload("new title", null, true));
 
         assertTrue(stored.containsKey(oldV1Key));
@@ -373,8 +371,10 @@ class ActivityCacheTest {
     @Test
     void externalCacheHitStillPublishesAudit() {
         AuditLogPublisher audit = mock(AuditLogPublisher.class);
-        ActivityService service = service(audit);
-        RestTemplate rest = (RestTemplate) ReflectionTestUtils.getField(service, "restTemplate");
+        RestTemplate rest = new RestTemplate();
+        ActivityService service = new ActivityService(Mappers.getMapper(ActivityMapper.class), cipher, audit,
+                mock(ActivityEventPublisher.class), repository, cache,
+                new ExternalActivityClient(rest, "https://fakerestapi.azurewebsites.net/api/v1/Activities"));
         MockRestServiceServer server = MockRestServiceServer.createServer(rest);
         server.expect(requestTo("https://fakerestapi.azurewebsites.net/api/v1/Activities"))
                 .andRespond(withSuccess("[{\"id\":\"1\",\"title\":\"private\",\"completed\":true}]",
@@ -385,8 +385,9 @@ class ActivityCacheTest {
         verify(audit, times(2)).publishSuccess("alice", "GET", 1, null);
     }
 
-    private ActivityService service() {
-        return service(mock(AuditLogPublisher.class));
+    private ActivityKafkaPersistenceService persistence() {
+        return new ActivityKafkaPersistenceService(Mappers.getMapper(ActivityMapper.class), cipher,
+                repository, mock(ActivityLogRepository.class), cache);
     }
 
     private String itemKeyFor(String id) {
@@ -396,12 +397,6 @@ class ActivityCacheTest {
                 .map(Map.Entry::getKey)
                 .findFirst()
                 .orElseThrow();
-    }
-
-    private ActivityService service(AuditLogPublisher audit) {
-        return new ActivityService(Mappers.getMapper(ActivityMapper.class), cipher, audit,
-                mock(ActivityEventPublisher.class), mock(ActivityProducer.class), repository,
-                mock(ActivityLogRepository.class), cache);
     }
 
     private ActivityEvent updateEvent(String id, String user) {

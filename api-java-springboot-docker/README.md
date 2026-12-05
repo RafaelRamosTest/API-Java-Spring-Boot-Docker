@@ -175,20 +175,27 @@ As consultas internas (`GET /activities/all` e `GET /activities/{id}`) retornam 
 pertencentes ao usuário autenticado. `GET /activities` continua consultando a API externa compartilhada,
 que não oferece filtro por proprietário.
 
-`GET /activities/all` retorna um objeto com `totalActivities` e a lista `activities`. O total
-corresponde ao número de atividades retornadas para o usuário autenticado:
+`GET /activities/all?page=0` retorna até 10 atividades por página, apenas do usuário autenticado.
+A página começa em `0` (padrão quando omitida); valores negativos ou inválidos retornam HTTP 400.
+O resultado é ordenado por data de criação decrescente e, em caso de empate, por ID decrescente.
+`totalActivities` é a quantidade retornada na página e `totalElements` é o total de atividades
+do usuário:
 
 ```json
 {
   "totalActivities": 1,
   "activities": [
     { "id": "123", "title": "Exemplo", "completed": false }
-  ]
+  ],
+  "page": 0,
+  "size": 10,
+  "totalPages": 1,
+  "totalElements": 1
 }
 ```
 
-Quando não houver atividades, o total será `0` e a lista estará vazia. Essa resposta substitui
-o array retornado anteriormente; clientes desse endpoint devem ser atualizados para ler `activities`.
+Uma página além da última retorna lista vazia e preserva o total de elementos. Clientes que
+precisam de todas as atividades devem consultar as páginas seguintes até `totalPages`.
 
 ### Kafka: confirmação, reprocessamento e falhas
 
@@ -199,8 +206,9 @@ por ID confirma que a atividade já está disponível após o consumo.
 
 Os consumidores usam confirmação por registro e só avançam o offset após o processamento concluir.
 Falhas são propagadas para o error handler: cada registro recebe até 3 tentativas adicionais, com
-intervalo configurável, e depois é encaminhado para `activities-topic.DLT` ou
-`activities-log-topic.DLT`. Se a publicação na DLT falhar, o offset não é confirmado e o envio para
+intervalo configurável, e depois é encaminhado para a DLT do tópico original (nome seguido de
+`.DLT`; por padrão, `activities-topic.DLT` ou `activities-log-topic.DLT`). Se a publicação na DLT
+falhar, o offset não é confirmado e o envio para
 a DLT será tentado novamente. O operador deve inspecionar e corrigir a causa antes de reprocessar
 mensagens da DLT.
 
@@ -210,6 +218,25 @@ aplicam o mesmo payload ao mesmo documento e preservam seu proprietário. Os qua
 principais e duas DLTs) são provisionados pelo serviço. `KAFKA_TOPIC_PARTITIONS` e
 `KAFKA_TOPIC_REPLICAS` podem ajustar partições e réplicas; mantenha réplicas compatíveis com o número
 de brokers disponíveis.
+
+Os nomes e grupos podem ser configurados no ambiente local ou no `.env` do Compose:
+
+| Variável | Propriedade | Padrão |
+|---|---|---|
+| `APP_KAFKA_TOPICS_ACTIVITIES` | `app.kafka.topics.activities` | `activities-topic` |
+| `APP_KAFKA_TOPICS_LOGS` | `app.kafka.topics.logs` | `activities-log-topic` |
+| `APP_KAFKA_CONSUMER_GROUPS_ACTIVITIES` | `app.kafka.consumer.groups.activities` | `activity-group` |
+| `APP_KAFKA_CONSUMER_GROUPS_LOGS` | `app.kafka.consumer.groups.logs` | `activity-group` |
+| `APP_KAFKA_PRODUCER_SEND_TIMEOUT` | `app.kafka.producer.send-timeout` | `10s` |
+| `APP_KAFKA_CONSUMER_RETRY_INTERVAL` | `app.kafka.consumer.retry.interval` | `1000` ms |
+| `APP_KAFKA_CONSUMER_RETRY_MAX_ATTEMPTS` | `app.kafka.consumer.retry.max-attempts` | `3` |
+| `APP_KAFKA_CONSUMER_DLT_SEND_TIMEOUT` | `app.kafka.consumer.dlt.send-timeout` | `10s` |
+
+O número de tentativas corresponde a retentativas adicionais; `0` desativa novas tentativas.
+O timeout da DLT é um mínimo e também depende do timeout de entrega do produtor Kafka. Os tópicos
+principais e suas DLTs devem ter nomes distintos e válidos; nomes, grupos, partições, réplicas e
+tempos são validados na inicialização. Alterar um grupo ou tópico pode mudar quais mensagens serão
+consumidas; planeje a migração de offsets e mensagens existentes.
 
 Exemplo de resposta do cadastro:
 
@@ -244,10 +271,12 @@ com.exemple.activity/
 │   ├── Activity.java
 │   └── ActivityLog.java
 │
-├── service/                 # Camada de negócios, Produtores e Consumidores
+├── service/                 # Orquestração e integrações de atividades
 │   ├── ActivityService.java
-│   ├── ActivityProducer.java
-│   └── ActivityConsumer.java
+│   ├── ExternalActivityClient.java
+│   └── ActivityKafkaPersistenceService.java
+├── producer/                # Publicação de eventos Kafka
+├── consumer/                # Consumo de eventos Kafka
 └── repository/              # Spring Data MongoDB Repositories
 ```
 
@@ -256,6 +285,20 @@ com.exemple.activity/
 As configurações comuns estão em `activity-service/src/main/resources/application.properties`,
 incluído no JAR. Variáveis de ambiente podem sobrescrever essas propriedades. Configure as
 credenciais do Auth0 e `ACTIVITY_ENCRYPTION_KEY` conforme as seções acima.
+
+A URL consultada por `GET /activities` pode ser alterada com `ACTIVITY_EXTERNAL_URL`
+(`app.external.activities.url`). O padrão é
+`https://fakerestapi.azurewebsites.net/api/v1/Activities`; a aplicação exige uma URL HTTP ou HTTPS
+válida na inicialização. No Docker Compose, a variável pode ser definida no `.env` ou no ambiente.
+O cache externo existente pode manter respostas da URL anterior por até 24 horas.
+
+As chamadas HTTP à API externa e ao Auth0 usam `RestTemplate` com tempo limite de conexão e de
+leitura configuráveis, respectivamente, por `HTTP_CONNECT_TIMEOUT_MS` (padrão: `3000`) e
+`HTTP_READ_TIMEOUT_MS` (padrão: `5000`). Os valores são em milissegundos e devem ser positivos.
+O timeout de leitura limita o tempo de espera por dados, não a duração total da operação.
+A resposta da API externa é limitada a 1 MiB (1.048.576 bytes) antes da conversão: se exceder
+esse limite, a API retorna HTTP 503 e não armazena a resposta parcial no cache. Entradas externas
+anteriores já armazenadas no Redis podem permanecer disponíveis até o TTL de 24 horas.
 
 ### Docker Compose
 
@@ -287,9 +330,10 @@ MongoDB ou a API externa e registra a falha no log.
 Cada atividade persistida tem uma revisão própria no MongoDB. O cache de uma consulta por ID usa
 essa revisão; após persistir uma atualização, a chave Redis da versão anterior daquele ID é
 removida, sem remover as chaves das demais atividades. Após persistir um cadastro ou atualização,
-o serviço também tenta remover a chave anterior da lista do usuário. As listas usam uma revisão
-coletiva calculada a partir dos IDs e revisões persistidos, tornando a entrada anterior inacessível
-mesmo se a remoção falhar. Chaves que não forem removidas expiram em até 24 horas. Uma leitura concorrente confere a revisão
+o serviço também tenta remover a chave anterior que agrupa as páginas da lista do usuário. As
+páginas usam uma revisão coletiva calculada a partir dos IDs e revisões persistidos, tornando
+as entradas anteriores inacessíveis mesmo se a remoção falhar. A chave expira após 24 horas sem
+gravar uma página nela. Uma leitura concorrente confere a revisão
 novamente e tenta novamente se o MongoDB mudou; após cinco mudanças durante a mesma consulta, a API
 responde 503 em vez de retornar um estado não confirmado. Cadastro não remove chaves de atividades existentes.
 
@@ -301,6 +345,10 @@ servir dados potencialmente antigos. Chaves v1/v2 não são varridas nem removid
 expirar naturalmente em até 24 horas. Todos os processos que gravam atividades devem persistir uma
 nova revisão junto com cada cadastro ou alteração. O projeto não possui operação de exclusão
 implementada; uma eventual exclusão e recriação do mesmo ID deve gerar revisão nova.
+
+Para validar a consistência das páginas, a API ainda consulta os IDs e revisões de todas as
+atividades do usuário no MongoDB; a paginação limita os registros completos retornados, não essa
+verificação de revisões.
 
 ### Execução local pela IDE ou Maven
 

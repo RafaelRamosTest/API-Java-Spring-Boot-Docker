@@ -74,10 +74,11 @@ class DevErrorSimulationTest {
 
     @Test
     void withoutHeaderNormalReadRuns() throws Exception {
-        when(service.listAllActivitiesInternal(eq("user-1"), anyString())).thenReturn(java.util.List.of());
+        when(service.listAllActivitiesInternal(eq("user-1"), anyString(), eq(0)))
+                .thenReturn(new com.exemple.activity.dto.ActivityListResponse(0, java.util.List.of(), 0, 10, 0, 0));
         mvc.perform(get("/activities/all").header("Authorization", "Bearer valid"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.totalActivities").value(0));
-        verify(service).listAllActivitiesInternal(eq("user-1"), anyString());
+        verify(service).listAllActivitiesInternal(eq("user-1"), anyString(), eq(0));
     }
 
     @Test

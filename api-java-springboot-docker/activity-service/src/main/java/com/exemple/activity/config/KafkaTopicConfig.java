@@ -2,7 +2,6 @@ package com.exemple.activity.config;
 
 import com.exemple.activity.enums.KafkaConfigEnum;
 import org.apache.kafka.clients.admin.NewTopic;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.TopicBuilder;
@@ -10,40 +9,36 @@ import org.springframework.kafka.config.TopicBuilder;
 @Configuration
 public class KafkaTopicConfig {
 
-    @Value("${app.kafka.topics.partitions:1}")
-    private int partitions;
+    private final KafkaSettings settings;
 
-    @Value("${app.kafka.topics.replicas:1}")
-    private int replicas;
+    public KafkaTopicConfig(KafkaSettings settings) {
+        this.settings = settings;
+    }
 
     @Bean
     public NewTopic activitiesTopic() {
-        return topic(KafkaConfigEnum.ATIVIDADES.getTopic());
+        return topic(settings.topic(KafkaConfigEnum.ATIVIDADES));
     }
 
     @Bean
     public NewTopic activityLogsTopic() {
-        return topic(KafkaConfigEnum.LOGS.getTopic());
+        return topic(settings.topic(KafkaConfigEnum.LOGS));
     }
 
     @Bean
     public NewTopic activitiesDeadLetterTopic() {
-        return topic(deadLetterTopic(KafkaConfigEnum.ATIVIDADES));
+        return topic(KafkaSettings.deadLetterTopic(settings.topic(KafkaConfigEnum.ATIVIDADES)));
     }
 
     @Bean
     public NewTopic activityLogsDeadLetterTopic() {
-        return topic(deadLetterTopic(KafkaConfigEnum.LOGS));
-    }
-
-    public static String deadLetterTopic(KafkaConfigEnum config) {
-        return config.getTopic() + ".DLT";
+        return topic(KafkaSettings.deadLetterTopic(settings.topic(KafkaConfigEnum.LOGS)));
     }
 
     private NewTopic topic(String name) {
         return TopicBuilder.name(name)
-                .partitions(partitions)
-                .replicas(replicas)
+                .partitions(settings.partitions())
+                .replicas(settings.replicas())
                 .build();
     }
 }

@@ -13,8 +13,8 @@ import com.exemple.activity.model.Activity;
 import com.exemple.activity.model.ActivityLog;
 import com.exemple.activity.producer.ActivityEventPublisher;
 import com.exemple.activity.producer.ActivityProducer;
-import com.exemple.activity.repository.ActivityLogRepository;
 import com.exemple.activity.repository.ActivityRepository;
+import com.exemple.activity.service.ActivityKafkaPersistenceService;
 import com.exemple.activity.service.ActivityService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -77,9 +77,9 @@ class AuditLogTest {
 
     @Test
     void consumesLegacyLogsWithoutPersistingContentOrRawErrors() {
-        ActivityService service = mock(ActivityService.class);
+        ActivityKafkaPersistenceService persistence = mock(ActivityKafkaPersistenceService.class);
         ActivityMapper activityMapper = Mappers.getMapper(ActivityMapper.class);
-        ActivityConsumer consumer = new ActivityConsumer(mapper, service, activityMapper);
+        ActivityConsumer consumer = new ActivityConsumer(mapper, persistence, activityMapper);
         String message = """
                 {"eventType":"READ","id":"log-1","userId":"user","payload":{
                   "id":"log-1","activityId":"activity-1","route":"GET /activities/activity-1",
@@ -91,7 +91,7 @@ class AuditLogTest {
         consumer.consumeLog(message);
 
         ArgumentCaptor<ActivityLog> saved = ArgumentCaptor.forClass(ActivityLog.class);
-        verify(service).saveLogKafka(saved.capture());
+        verify(persistence).saveLogKafka(saved.capture());
         ActivityLog log = saved.getValue();
         assertEquals("activity-1", log.getActivityId());
         assertEquals("GET /activities/{id}", log.getRoute());
@@ -122,12 +122,12 @@ class AuditLogTest {
         AuditLogPublisher publisher = mock(AuditLogPublisher.class);
         ActivityService service = new ActivityService(Mappers.getMapper(ActivityMapper.class),
                 new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32])), publisher,
-                mock(ActivityEventPublisher.class), mock(ActivityProducer.class), repository,
-                mock(ActivityLogRepository.class), new ActivityCache(
+                mock(ActivityEventPublisher.class), repository, new ActivityCache(
                         mock(org.springframework.data.redis.core.StringRedisTemplate.class, invocation -> {
                             throw new org.springframework.dao.DataAccessResourceFailureException("Redis unavailable");
                         }), mapper, repository,
-                        new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32]))));
+                        new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32]))),
+                mock(com.exemple.activity.service.ExternalActivityClient.class));
 
         assertEquals("private title", service.getActivityById("activity-1", "user",
                 "GET /activities/{id}").getTitle());

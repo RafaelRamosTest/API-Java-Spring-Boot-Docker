@@ -58,12 +58,21 @@ class ActivityRedisIntegrationTest {
             String secondKey = ReflectionTestUtils.invokeMethod(cache, "itemKey", user, "second", "rev-second");
             String oldListKey = ReflectionTestUtils.invokeMethod(cache, "listKey", user,
                     ReflectionTestUtils.invokeMethod(cache, "revision", user));
+            String oldPageKey = ReflectionTestUtils.invokeMethod(cache, "pageListKey", user,
+                    ReflectionTestUtils.invokeMethod(cache, "revision", user));
             String externalKey = ReflectionTestUtils.invokeMethod(cache, "externalKey", user);
-            createdKeys.addAll(List.of(oldFirstKey, secondKey, oldListKey, externalKey));
+            createdKeys.addAll(List.of(oldFirstKey, secondKey, oldListKey, oldPageKey, externalKey));
 
             cache.internal(user, "id", "first", () -> List.of(first));
             cache.internal(user, "id", "second", () -> List.of(second));
             cache.internal(user, "all", "", () -> userActivities);
+            cache.internalPage(user, 0, 1, () -> List.of(first));
+            cache.internalPage(user, 1, 1, () -> List.of(second));
+            assertEquals(2L, redis.opsForHash().size(oldPageKey));
+            assertFalse(redis.opsForHash().get(oldPageKey, "0:1").toString().contains("private title"));
+            Long pageTtl = redis.getExpire(oldPageKey, TimeUnit.SECONDS);
+            assertNotNull(pageTtl);
+            assertTrue(pageTtl > 86300 && pageTtl <= 86400);
             cache.external(user, () -> List.of(new ActivityResponseExternal("1", "external title", "today", true)));
 
             String serialized = redis.opsForValue().get(oldFirstKey);
@@ -89,6 +98,7 @@ class ActivityRedisIntegrationTest {
             assertFalse(redis.hasKey(oldFirstKey));
             assertTrue(redis.hasKey(secondKey));
             assertFalse(redis.hasKey(oldListKey));
+            assertFalse(redis.hasKey(oldPageKey));
             assertTrue(redis.hasKey(externalKey));
             assertEquals("updated private title",
                     cache.internal(user, "id", "first", () -> List.of(first)).get(0).getTitle());

@@ -19,6 +19,10 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import org.springframework.http.HttpStatus;
+import com.sun.net.httpserver.HttpServer;
+import org.springframework.web.client.ResourceAccessException;
+import java.net.InetSocketAddress;
+import java.util.concurrent.TimeUnit;
 
 class Auth0ClientServiceTest {
 
@@ -27,7 +31,7 @@ class Auth0ClientServiceTest {
 
     @BeforeEach
     void setUp() {
-        RestTemplate restTemplate = new Auth0Config().restTemplate();
+        RestTemplate restTemplate = new Auth0Config().restTemplate(3000, 5000);
         server = MockRestServiceServer.createServer(restTemplate);
         service = new Auth0ClientService(restTemplate, "auth.example.com", "client", "secret", "api");
     }
@@ -43,10 +47,43 @@ class Auth0ClientServiceTest {
                         "auth0.audience=api")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
-                    assertThat(context).hasSingleBean(RestTemplate.class);
+                    assertThat(context.getBeansOfType(RestTemplate.class)).hasSize(2);
                     assertThat(context).hasSingleBean(Auth0ClientService.class);
                     assertThat(context.getBeansOfType(String.class)).isEmpty();
                 });
+    }
+
+    @Test
+    void invalidTimeoutPreventsStartup() {
+        new ApplicationContextRunner().withUserConfiguration(Auth0Config.class)
+                .withPropertyValues("app.http.read-timeout-ms=0")
+                .run(context -> assertThat(context).hasFailed());
+        new ApplicationContextRunner().withUserConfiguration(Auth0Config.class)
+                .withPropertyValues("app.http.connect-timeout-ms=-1")
+                .run(context -> assertThat(context).hasFailed());
+    }
+
+    @Test
+    void configuredReadTimeoutInterruptsSlowHttpResponse() throws Exception {
+        HttpServer httpServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        httpServer.createContext("/slow", exchange -> {
+            try {
+                TimeUnit.MILLISECONDS.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        httpServer.start();
+        try {
+            RestTemplate restTemplate = new Auth0Config().restTemplate(1000, 100);
+            assertThatThrownBy(() -> restTemplate.getForObject(
+                    "http://127.0.0.1:" + httpServer.getAddress().getPort() + "/slow", String.class))
+                    .isInstanceOf(ResourceAccessException.class);
+        } finally {
+            httpServer.stop(0);
+        }
     }
 
     @Test

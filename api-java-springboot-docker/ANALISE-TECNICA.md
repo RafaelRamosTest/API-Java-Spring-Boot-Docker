@@ -29,7 +29,9 @@ Esta análise cobre as classes Java do serviço e as configurações diretamente
 
 | Classe | O que faz |
 |---|---|
-| `ActivityService` | Orquestra consultas à API externa e ao MongoDB, publicação de eventos e operações de persistência invocadas pelos consumidores Kafka. |
+| `ActivityService` | Orquestra consultas, cache, auditoria e publicação de eventos das operações de atividades. |
+| `ExternalActivityClient` | Consulta a API externa e traduz falhas HTTP em indisponibilidade da dependência. |
+| `ActivityKafkaPersistenceService` | Persiste atividades e auditorias consumidas do Kafka e invalida o cache após gravações. |
 | `Auth0ClientService` | Faz uma solicitação client credentials ao Auth0 e extrai o access token da resposta. |
 | `ActivityEventPublisher` | Constrói eventos de domínio de criação e atualização e os encaminha ao produtor Kafka. |
 | `ActivityProducer` | Serializa eventos como JSON e os envia ao tópico Kafka selecionado. |
@@ -86,15 +88,7 @@ configuração local e as limitações da invalidação após persistência ass�
 
 ### 8. Estrutura e manutenção
 
-`ActivityService` reúne chamadas HTTP, publicação de eventos, auditoria e operações de persistência dos 
-consumidores. Considere separar responsabilidades — por exemplo, integração externa e persistência de 
-eventos — quando isso melhorar os testes e a clareza sem criar abstrações desnecessárias.
 
-Substitua URL externa fixa, nomes de tópicos e outros parâmetros de ambiente por propriedades 
-configuráveis e validadas na inicialização.
-
-Inclua paginação na consulta local, limites explícitos na consulta externa e timeouts para chamadas HTTP. 
-Considere `WebClient` ou configurar `RestTemplate` com timeout e tratamento apropriado.
 
 Revise comentários antigos, comentários que repetem o nome das anotações e blocos de código comentados, 
 removendo-os quando não tiverem valor histórico ou operacional.

@@ -11,9 +11,9 @@ import com.exemple.activity.logging.CorrelationFilter;
 import com.exemple.activity.mapper.ActivityMapper;
 import com.exemple.activity.producer.ActivityEventPublisher;
 import com.exemple.activity.producer.ActivityProducer;
-import com.exemple.activity.repository.ActivityLogRepository;
 import com.exemple.activity.repository.ActivityRepository;
 import com.exemple.activity.service.ActivityService;
+import com.exemple.activity.service.ExternalActivityClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.junit.jupiter.api.AfterEach;
@@ -29,7 +29,6 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
 
@@ -45,6 +44,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 class ActivityFailureIntegrationTest {
 
@@ -53,13 +53,15 @@ class ActivityFailureIntegrationTest {
     private final ActivityEventPublisher events = mock(ActivityEventPublisher.class);
     private final ActivityProducer producer = mock(ActivityProducer.class);
     private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    private final RestTemplate restTemplate = new RestTemplate();
     private final ActivityService service = new ActivityService(Mappers.getMapper(ActivityMapper.class),
             new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32])), audit, events,
-            producer, repository, mock(ActivityLogRepository.class),
+            repository,
             new ActivityCache(mock(org.springframework.data.redis.core.StringRedisTemplate.class, invocation -> {
                 throw new org.springframework.dao.DataAccessResourceFailureException("Redis unavailable");
             }), mapper, repository,
-                    new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32]))));
+                    new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32]))),
+            new ExternalActivityClient(restTemplate, "https://fakerestapi.azurewebsites.net/api/v1/Activities"));
     private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new ActivityController(service))
             .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
             .setControllerAdvice(new GlobalExceptionHandler(producer, mapper))
@@ -97,7 +99,7 @@ class ActivityFailureIntegrationTest {
 
     @Test
     void repositoryConnectionFailureReturns503() throws Exception {
-        when(repository.findAllByUserId(eq("user-1"), any()))
+        when(repository.findCacheRevisionsByUserId(eq("user-1"), any()))
                 .thenThrow(new DataAccessResourceFailureException("private database address"));
         mvc.perform(get("/activities/all"))
                 .andExpect(status().isServiceUnavailable())
@@ -127,7 +129,6 @@ class ActivityFailureIntegrationTest {
 
     @Test
     void upstreamNotFoundIsAServiceFailureNotMissingLocalActivity() throws Exception {
-        RestTemplate restTemplate = (RestTemplate) ReflectionTestUtils.getField(service, "restTemplate");
         MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
         server.expect(requestTo("https://fakerestapi.azurewebsites.net/api/v1/Activities"))
                 .andRespond(withStatus(org.springframework.http.HttpStatus.NOT_FOUND).body("secret upstream body"));
@@ -137,5 +138,19 @@ class ActivityFailureIntegrationTest {
                 .andExpect(content().string(not(containsString("secret upstream body"))));
         server.verify();
         verify(producer, times(1)).publishActivity(eq(KafkaConfigEnum.LOGS), anyString());
+    }
+
+    @Test
+    void oversizedExternalResponseReturns503WithoutExposingContents() throws Exception {
+        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
+        server.expect(requestTo("https://fakerestapi.azurewebsites.net/api/v1/Activities"))
+                .andRespond(withSuccess("[{\"title\":\"" + "a".repeat(1024 * 1024) + "\"}]",
+                        MediaType.APPLICATION_JSON));
+        mvc.perform(get("/activities"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.status").value(503));
+        server.verify();
+        verify(producer, times(1)).publishActivity(eq(KafkaConfigEnum.LOGS), anyString());
+        verifyNoInteractions(audit);
     }
 }

@@ -13,6 +13,7 @@ import jakarta.validation.Valid;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.ServletRequestBindingException;
 import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
@@ -39,10 +40,14 @@ public class ActivityController {
     @GetMapping("/all")
     public ActivityListResponse getAllActivities(
             @AuthenticationPrincipal Jwt jwt,
-            HttpServletRequest request) {
+            HttpServletRequest request,
+            @RequestParam(defaultValue = "0") int page) throws ServletRequestBindingException {
+        if (page < 0) {
+            throw new ServletRequestBindingException("page must not be negative");
+        }
         String userId = jwt.getSubject(); // Captura o ID do usuário logado
         String route = AuditRoute.fromRequest(request);
-        return new ActivityListResponse(activityService.listAllActivitiesInternal(userId, route));
+        return activityService.listAllActivitiesInternal(userId, route, page);
     }
 
     @GetMapping("/{id}")

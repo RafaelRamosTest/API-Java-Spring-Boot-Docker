@@ -7,7 +7,7 @@ import com.exemple.activity.dto.ActivityWritePayload;
 import com.exemple.activity.mapper.ActivityMapper;
 import com.exemple.activity.model.Activity;
 import com.exemple.activity.model.ActivityLog;
-import com.exemple.activity.service.ActivityService;
+import com.exemple.activity.service.ActivityKafkaPersistenceService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
@@ -21,13 +21,13 @@ public class ActivityConsumer {
 
     private static final Logger logger = LoggerFactory.getLogger(ActivityConsumer.class);
     private final ObjectMapper mapper;
-    private final ActivityService activityService;
+    private final ActivityKafkaPersistenceService activityKafkaPersistenceService;
     private final ActivityMapper activityMapper; // 👈 Injeta o Mapper
 
     // Listener 1: Focado em escutar e salvar novos CADASTROS (POST)
     @KafkaListener(
-            topics = "#{T(com.exemple.activity.enums.KafkaConfigEnum).ATIVIDADES.getTopic()}",
-            groupId = "#{T(com.exemple.activity.enums.KafkaConfigEnum).ATIVIDADES.getGroupId()}"
+            topics = "#{@kafkaSettings.topic(T(com.exemple.activity.enums.KafkaConfigEnum).ATIVIDADES)}",
+            groupId = "#{@kafkaSettings.group(T(com.exemple.activity.enums.KafkaConfigEnum).ATIVIDADES)}"
     )
     public void consumeActivities(String message) {
         ActivityEvent event = readEvent(message);
@@ -40,7 +40,7 @@ public class ActivityConsumer {
                 );
                 Activity activity = activityMapper.activityEntity(event, createDto);
                 activity.setId(requireId(event));
-                activityService.saveActivityKafka(activity, createDto);
+                activityKafkaPersistenceService.saveActivityKafka(activity, createDto);
                 logger.atInfo().addKeyValue("operation", "create").log("Activity event processed");
             }
             case UPDATE -> {
@@ -48,7 +48,7 @@ public class ActivityConsumer {
                         requirePayload(event),
                         ActivityWritePayload.class
                 );
-                activityService.updateActivityKafka(event, updateDto);
+                activityKafkaPersistenceService.updateActivityKafka(event, updateDto);
                 logger.atInfo().addKeyValue("operation", "update").log("Activity event processed");
             }
             default -> throw new IllegalArgumentException(
@@ -59,8 +59,8 @@ public class ActivityConsumer {
 
     // Listener 2: Focado em escutar e salvar LOGS DE CONSULTA (GET)
     @KafkaListener(
-            topics = "#{T(com.exemple.activity.enums.KafkaConfigEnum).LOGS.getTopic()}",
-            groupId = "#{T(com.exemple.activity.enums.KafkaConfigEnum).LOGS.getGroupId()}"
+            topics = "#{@kafkaSettings.topic(T(com.exemple.activity.enums.KafkaConfigEnum).LOGS)}",
+            groupId = "#{@kafkaSettings.group(T(com.exemple.activity.enums.KafkaConfigEnum).LOGS)}"
     )
     public void consumeLog(String message) {
         ActivityEvent event = readEvent(message);
@@ -70,7 +70,7 @@ public class ActivityConsumer {
         if ("ERROR".equals(log.getStatus())) {
             log.setErrorMessage("Falha na operação");
         }
-        activityService.saveLogKafka(log);
+        activityKafkaPersistenceService.saveLogKafka(log);
         logger.atInfo().addKeyValue("operation", "audit").log("Audit event processed");
     }
 
