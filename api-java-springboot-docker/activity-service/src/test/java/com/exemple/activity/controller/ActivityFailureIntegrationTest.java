@@ -46,6 +46,7 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
+/** Testa falhas HTTP e auditoria com MockMvc, serviço real e dependências simuladas. */
 class ActivityFailureIntegrationTest {
 
     private final ActivityRepository repository = mock(ActivityRepository.class);
@@ -68,19 +69,24 @@ class ActivityFailureIntegrationTest {
             .addFilters(new CorrelationFilter())
             .build();
 
+    /** Define um usuário autenticado para as requisições do teste. */
     @BeforeEach
     void authenticate() {
+        // Disponibiliza o sujeito do JWT ao resolvedor de principal do controlador.
         Jwt jwt = Jwt.withTokenValue("token").header("alg", "none").subject("user-1").build();
         SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt));
     }
 
+    /** Limpa a autenticação após cada teste. */
     @AfterEach
     void clearAuthentication() {
         SecurityContextHolder.clearContext();
     }
 
+    /** Verifica 404 seguro e uma auditoria de leitura para atividade inexistente. */
     @Test
     void missingActivityReturns404AndOneReadAudit() throws Exception {
+        // O repositório não encontra o ID; a resposta pública não deve expô-lo.
         when(repository.findByIdAndUserId("private-id", "user-1")).thenReturn(Optional.empty());
         mvc.perform(get("/activities/private-id"))
                 .andExpect(status().isNotFound())
@@ -88,6 +94,7 @@ class ActivityFailureIntegrationTest {
                 .andExpect(jsonPath("$.correlationId").isNotEmpty())
                 .andExpect(content().string(not(containsString("private-id"))));
 
+        // A auditoria interna, diferentemente da resposta, deve identificar a atividade.
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
         verify(producer, times(1)).publishActivity(eq(KafkaConfigEnum.LOGS), message.capture());
         var payload = mapper.readTree(message.getValue()).path("payload");
@@ -97,8 +104,10 @@ class ActivityFailureIntegrationTest {
         verifyNoInteractions(audit);
     }
 
+    /** Verifica 503 seguro e auditoria quando a conexão com o repositório falha. */
     @Test
     void repositoryConnectionFailureReturns503() throws Exception {
+        // O mock lança erro de conexão e a resposta não pode revelar o endereço privado.
         when(repository.findCacheRevisionsByUserId(eq("user-1"), any()))
                 .thenThrow(new DataAccessResourceFailureException("private database address"));
         mvc.perform(get("/activities/all"))
@@ -108,8 +117,10 @@ class ActivityFailureIntegrationTest {
         verify(producer, times(1)).publishActivity(eq(KafkaConfigEnum.LOGS), anyString());
     }
 
+    /** Verifica 503 e uma auditoria com o ID gerado quando a publicação Kafka falha. */
     @Test
     void kafkaFailureIncludesGeneratedIdInSingleAudit() throws Exception {
+        // Falha após gerar o ID, mas antes de confirmar a publicação do evento de criação.
         doThrow(new DependencyUnavailableException("private broker", new RuntimeException("secret")))
                 .when(events).publishCreate(eq("user-1"), any());
         mvc.perform(post("/activities/create").contentType(MediaType.APPLICATION_JSON)
@@ -118,6 +129,7 @@ class ActivityFailureIntegrationTest {
                 .andExpect(jsonPath("$.status").value(503))
                 .andExpect(content().string(not(containsString("private broker"))));
 
+        // Confere que a única auditoria preserva o ID gerado e o status de falha.
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
         verify(producer, times(1)).publishActivity(eq(KafkaConfigEnum.LOGS), message.capture());
         var payload = mapper.readTree(message.getValue()).path("payload");
@@ -127,8 +139,10 @@ class ActivityFailureIntegrationTest {
         verifyNoInteractions(audit);
     }
 
+    /** Verifica que 404 da API externa se torna 503 sem expor o corpo recebido. */
     @Test
     void upstreamNotFoundIsAServiceFailureNotMissingLocalActivity() throws Exception {
+        // O 404 pertence ao servidor externo e deve ser traduzido para falha de dependência.
         MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
         server.expect(requestTo("https://fakerestapi.azurewebsites.net/api/v1/Activities"))
                 .andRespond(withStatus(org.springframework.http.HttpStatus.NOT_FOUND).body("secret upstream body"));
@@ -140,8 +154,10 @@ class ActivityFailureIntegrationTest {
         verify(producer, times(1)).publishActivity(eq(KafkaConfigEnum.LOGS), anyString());
     }
 
+    /** Verifica que uma resposta externa excessiva retorna 503 e gera auditoria. */
     @Test
     void oversizedExternalResponseReturns503WithoutExposingContents() throws Exception {
+        // O servidor simulado envia um corpo acima do limite aceito pelo cliente externo.
         MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
         server.expect(requestTo("https://fakerestapi.azurewebsites.net/api/v1/Activities"))
                 .andRespond(withSuccess("[{\"title\":\"" + "a".repeat(1024 * 1024) + "\"}]",

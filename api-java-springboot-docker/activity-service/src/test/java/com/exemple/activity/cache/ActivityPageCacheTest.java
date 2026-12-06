@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+/** Testa o cache paginado com Redis e repositório simulados pelo Mockito. */
 class ActivityPageCacheTest {
     private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
     @SuppressWarnings("unchecked")
@@ -46,8 +47,10 @@ class ActivityPageCacheTest {
     private final ActivityCache cache = new ActivityCache(redis,
             new ObjectMapper().registerModule(new JavaTimeModule()), repository, cipher);
 
+    /** Prepara atividades e simula operações Redis e revisões do repositório em memória. */
     @BeforeEach
     void setup() {
+        // Cria documentos suficientes para mais de duas páginas e filtra revisões por usuário.
         for (int i = 0; i < 21; i++) {
             documents.add(activity("id-" + i, "alice", "r-" + i));
         }
@@ -55,6 +58,7 @@ class ActivityPageCacheTest {
             String user = invocation.getArgument(0);
             return documents.stream().filter(a -> user.equals(a.getUserId())).toList();
         });
+        // O mapa representa hashes Redis; a flag permite simular indisponibilidade.
         when(redis.opsForHash()).thenReturn(hashes);
         when(hashes.get(anyString(), any())).thenAnswer(invocation -> {
             if (unavailable.get()) throw new DataAccessResourceFailureException("offline");
@@ -75,8 +79,10 @@ class ActivityPageCacheTest {
         });
     }
 
+    /** Verifica chave compartilhada entre páginas, isolamento por usuário e ausência de texto aberto. */
     @Test
     void pagesShareOneInvalidatableKeyWithoutSharingUsersOrPlaintext() {
+        // Preenche duas páginas de Alice e inspeciona a chave e os valores armazenados.
         cache.internalPage("alice", 0, 10, () -> documents.subList(0, 10));
         cache.internalPage("alice", 1, 10, () -> documents.subList(10, 20));
         assertEquals(1, entries.size());
@@ -85,6 +91,7 @@ class ActivityPageCacheTest {
         assertEquals(10, cache.internalPage("alice", 1, 10, () -> fail("cache miss")).activities().size());
         assertEquals(0, cache.internalPage("bob", 0, 10, () -> fail("empty user")).totalElements());
 
+        // Uma revisão alterada invalida o conjunto de páginas antes da próxima leitura.
         String oldRevision = cache.listRevisionBeforeWrite("alice");
         documents.get(0).setCacheRevision("updated");
         cache.invalidateList("alice", oldRevision);
@@ -92,8 +99,10 @@ class ActivityPageCacheTest {
         assertEquals(10, cache.internalPage("alice", 0, 10, () -> documents.subList(0, 10)).activities().size());
     }
 
+    /** Verifica nova tentativa após escrita concorrente e fallback quando o Redis falha. */
     @Test
     void retriesOnConcurrentWriteAndFallsBackWhenRedisIsUnavailable() {
+        // A primeira consulta altera a revisão para forçar uma segunda tentativa.
         AtomicInteger calls = new AtomicInteger();
         var result = cache.internalPage("alice", 0, 10, () -> {
             if (calls.incrementAndGet() == 1) {
@@ -103,14 +112,17 @@ class ActivityPageCacheTest {
         });
         assertEquals(2, calls.get());
         assertEquals(22, result.totalElements());
+        // Sem Redis, a origem ainda fornece os dados; página fora do intervalo fica vazia.
         unavailable.set(true);
         assertEquals(22, cache.internalPage("alice", 1, 10, () -> documents.subList(10, 20)).totalElements());
         assertEquals(0, cache.internalPage("alice", Integer.MAX_VALUE, 10, () -> fail("outside range"))
                 .activities().size());
     }
 
+    /** Verifica que falha na invalidação não permite reutilizar páginas antigas nem afeta outro usuário. */
     @Test
     void stalePagesAreUnreachableAfterFailedInvalidationAndUsersRemainIsolated() {
+        // A falha de exclusão deixa a chave antiga no mapa, mas muda a revisão de Alice.
         documents.add(activity("bob-id", "bob", "bob-rev"));
         cache.internalPage("alice", 0, 10, () -> documents.subList(0, 10));
         cache.internalPage("bob", 0, 10, () -> List.of(documents.get(21)));
@@ -119,6 +131,7 @@ class ActivityPageCacheTest {
         unavailable.set(true);
         cache.invalidateList("alice", oldRevision);
         unavailable.set(false);
+        // Alice precisa recarregar, enquanto a página em cache de Bob continua acessível.
         AtomicInteger calls = new AtomicInteger();
         cache.internalPage("alice", 0, 10, () -> {
             calls.incrementAndGet();
@@ -129,8 +142,10 @@ class ActivityPageCacheTest {
                 .totalElements());
     }
 
+    /** Verifica que uma página gravada durante atualização concorrente é descartada e refeita. */
     @Test
     void aPageWrittenDuringConcurrentUpdateIsDiscardedAndRetried() {
+        // O mock altera a revisão durante a primeira gravação, reproduzindo uma corrida.
         AtomicBoolean first = new AtomicBoolean(true);
         when(redis.execute(any(RedisScript.class), anyList(), any(), any(), any())).thenAnswer(invocation -> {
             List<String> keys = invocation.getArgument(1);
@@ -139,6 +154,7 @@ class ActivityPageCacheTest {
             if (first.getAndSet(false)) documents.get(0).setCacheRevision("updated-revision");
             return 1L;
         });
+        // Confere que a leitura foi repetida e somente a entrada atual permaneceu.
         AtomicInteger calls = new AtomicInteger();
         cache.internalPage("alice", 0, 10, () -> {
             calls.incrementAndGet();
@@ -148,8 +164,10 @@ class ActivityPageCacheTest {
         assertEquals(1, entries.size());
     }
 
+    /** Verifica paginação fixa, ordenação, metadados e auditoria inclusive em acertos de cache. */
     @Test
     void serviceUsesFixedPageSizeStableSortMetadataAndAuditsCacheHits() {
+        // O repositório simulado valida a paginação recebida e devolve o recorte solicitado.
         AuditLogPublisher audit = mock(AuditLogPublisher.class);
         when(repository.findAllByUserId(eq("alice"), any(Pageable.class))).thenAnswer(invocation -> {
             Pageable page = invocation.getArgument(1);
@@ -160,6 +178,7 @@ class ActivityPageCacheTest {
         });
         ActivityService service = new ActivityService(Mappers.getMapper(ActivityMapper.class), cipher, audit,
                 mock(ActivityEventPublisher.class), repository, cache, mock(ExternalActivityClient.class));
+        // A segunda chamada usa cache, mas ambas devem gerar auditoria.
         ActivityListResponse response = service.listAllActivitiesInternal("alice", "GET /activities/all", 2);
         assertEquals(1, response.totalActivities());
         assertEquals(21, response.totalElements());
@@ -172,6 +191,7 @@ class ActivityPageCacheTest {
         verify(audit, times(2)).publishSuccess("alice", "GET /activities/all", 1, null);
     }
 
+    /** Cria uma atividade de exemplo com revisão e dados previsíveis. */
     private Activity activity(String id, String user, String revision) {
         Activity result = new Activity();
         result.setId(id);

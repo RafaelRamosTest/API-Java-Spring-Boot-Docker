@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+/** Testa a criptografia de títulos nos fluxos de publicação, consumo, persistência e leitura. */
 class ActivityTitleEncryptionTest {
 
     private final ActivityTitleCipher cipher = new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32]));
@@ -53,8 +54,10 @@ class ActivityTitleEncryptionTest {
     private final ObjectMapper json = new ObjectMapper();
     private final ActivityConsumer consumer = new ActivityConsumer(json, persistence, mapper);
 
+    /** Verifica criptografia na criação e acesso ao título apenas em leituras autorizadas. */
     @Test
     void encryptsCreateBeforePublishingAndReturnsTitleOnlyOnAuthorizedReads() throws Exception {
+        // Publica a criação e inspeciona o JSON para garantir que o título não saiu em texto aberto.
         ActivityCreateRequest created = service.createActivity(
                 new ActivityCreateRequest(null, "título particular", true), "user", "POST /activities/create");
         ArgumentCaptor<ActivityEvent> event = ArgumentCaptor.forClass(ActivityEvent.class);
@@ -64,6 +67,7 @@ class ActivityTitleEncryptionTest {
         assertFalse(json.readTree(message).get("payload").has("title"));
         when(repository.findById(created.id())).thenReturn(Optional.empty());
 
+        // Consome o evento e captura o documento persistido pelo repositório simulado.
         consumer.consumeActivities(message);
         ArgumentCaptor<Activity> persisted = ArgumentCaptor.forClass(Activity.class);
         verify(repository).insert(persisted.capture());
@@ -71,6 +75,7 @@ class ActivityTitleEncryptionTest {
         assertNull(saved.getTitle());
         assertNotNull(saved.getEncryptedTitle());
         assertFalse(saved.getEncryptedTitle().contains("título particular"));
+        // Leituras do dono revelam o título; outro usuário não consegue acessá-lo ou decifrá-lo.
         when(repository.findByIdAndUserId(created.id(), "user")).thenReturn(Optional.of(saved));
         when(repository.findCacheRevisionByIdAndUserId(created.id(), "user")).thenReturn(Optional.of(saved));
         when(repository.findCacheRevisionsByUserId(eq("user"), any(Sort.class))).thenReturn(List.of(saved));
@@ -83,8 +88,10 @@ class ActivityTitleEncryptionTest {
         assertThrows(IllegalStateException.class, () -> cipher.decrypt(saved.getEncryptedTitle(), created.id(), "other-user"));
     }
 
+    /** Verifica atualizações criptografadas, migração de dados legados e atualizações parciais. */
     @Test
     void encryptsUpdatesAndLegacyRecordsWithoutChangingPartialUpdateBehavior() throws Exception {
+        // Começa com um documento legado em texto aberto e configura sua busca.
         Activity legacy = new Activity();
         legacy.setId("activity-1");
         legacy.setUserId("user");
@@ -94,6 +101,7 @@ class ActivityTitleEncryptionTest {
         when(repository.findCacheRevisionByIdAndUserId("activity-1", "user")).thenReturn(Optional.of(legacy));
         assertEquals("old title", service.getActivityById("activity-1", "user", "GET").getTitle());
 
+        // A atualização trafega cifrada e o consumidor remove o título antigo em texto aberto.
         service.updateActivity("activity-1", new ActivityUpdateRequest("new private title", true), "user", "PUT");
         ArgumentCaptor<ActivityEvent> events = ArgumentCaptor.forClass(ActivityEvent.class);
         verify(producer).publishEvent(eq(KafkaConfigEnum.ATIVIDADES), events.capture());
@@ -104,6 +112,7 @@ class ActivityTitleEncryptionTest {
         assertEquals("new private title", cipher.decrypt(legacy.getEncryptedTitle(), "activity-1", "user"));
         assertTrue(legacy.getCompleted());
 
+        // Sem novo título, a atualização parcial preserva o valor cifrado existente.
         service.updateActivity("activity-1", new ActivityUpdateRequest(null, false), "user", "PUT");
         verify(producer, times(2)).publishEvent(eq(KafkaConfigEnum.ATIVIDADES), events.capture());
         String partialMessage = json.writeValueAsString(events.getAllValues().get(2));
@@ -111,6 +120,7 @@ class ActivityTitleEncryptionTest {
         assertEquals("new private title", service.getActivityById("activity-1", "user", "GET").getTitle());
         assertFalse(legacy.getCompleted());
 
+        // Atualizar outro campo de um registro legado também deve migrar seu título.
         Activity old = new Activity();
         old.setId("old");
         old.setUserId("user");
@@ -123,8 +133,10 @@ class ActivityTitleEncryptionTest {
         assertEquals("legacy", cipher.decrypt(old.getEncryptedTitle(), "old", "user"));
     }
 
+    /** Verifica criptografia de evento legado e rejeição de dados, versões ou chaves inválidos. */
     @Test
     void encryptsLegacyKafkaEventsAndRejectsTampering() throws Exception {
+        // O consumidor aceita evento antigo em texto aberto, mas persiste o título cifrado.
         String legacy = """
                 {"eventType":"CREATE","id":"legacy-id","userId":"user",
                  "payload":{"id":"legacy-id","title":"legacy private","completed":true}}
@@ -137,6 +149,7 @@ class ActivityTitleEncryptionTest {
         assertNull(saved.getTitle());
         assertEquals("legacy private", cipher.decrypt(saved.getEncryptedTitle(), "legacy-id", "user"));
 
+        // Exercita adulteração, chave incorreta, versões inválidas e aleatoriedade da cifra.
         String corrupted = saved.getEncryptedTitle().substring(0, saved.getEncryptedTitle().length() - 4) + "AAAA";
         assertThrows(RuntimeException.class, () -> cipher.decrypt(corrupted, "legacy-id", "user"));
         ActivityTitleCipher wrongKey = new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[] {
@@ -151,8 +164,10 @@ class ActivityTitleEncryptionTest {
         assertNotEquals(cipher.encrypt("same", "id", "user"), cipher.encrypt("same", "id", "user"));
     }
 
+    /** Verifica atualização legada e rejeição de texto cifrado adulterado sem nova gravação. */
     @Test
     void consumesLegacyUpdateAndRejectsTamperedCiphertextWithoutSaving() {
+        // Primeiro migra uma atualização legada e verifica o documento salvo.
         Activity existing = new Activity();
         existing.setId("activity-1");
         existing.setUserId("user");
@@ -166,6 +181,7 @@ class ActivityTitleEncryptionTest {
         assertEquals("legacy update", cipher.decrypt(existing.getEncryptedTitle(), "activity-1", "user"));
         verify(repository).save(existing);
 
+        // Uma cifra adulterada não pode causar nova gravação nem modificar o estado anterior.
         assertThrows(RuntimeException.class, () -> consumer.consumeActivities("""
                 {"eventType":"UPDATE","id":"activity-1","userId":"user",
                  "payload":{"encryptedTitle":"v1:AAAA","completed":false}}

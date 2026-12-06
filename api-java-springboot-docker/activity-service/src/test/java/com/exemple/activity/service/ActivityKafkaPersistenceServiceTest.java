@@ -19,6 +19,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+/** Testa persistência de eventos Kafka e invalidação de cache com dependências simuladas pelo Mockito. */
 class ActivityKafkaPersistenceServiceTest {
     private final ActivityRepository repository = mock(ActivityRepository.class);
     private final ActivityLogRepository logs = mock(ActivityLogRepository.class);
@@ -27,8 +28,10 @@ class ActivityKafkaPersistenceServiceTest {
     private final ActivityKafkaPersistenceService service = new ActivityKafkaPersistenceService(
             Mappers.getMapper(ActivityMapper.class), cipher, repository, logs, cache);
 
+    /** Verifica criação idempotente para o mesmo dono e rejeição de outro dono. */
     @Test
     void duplicateCreateIsIdempotentButForeignOwnerFails() {
+        // Um ID existente do mesmo dono é ignorado; outro dono não pode reutilizá-lo.
         Activity activity = activity("id", "user");
         when(repository.findById("id")).thenReturn(Optional.of(activity));
 
@@ -39,8 +42,10 @@ class ActivityKafkaPersistenceServiceTest {
         verifyNoInteractions(cache);
     }
 
+    /** Verifica que falha na inserção não invalida a lista em cache. */
     @Test
     void insertFailureDoesNotInvalidateCache() {
+        // Captura a revisão antiga, mas simula falha na inserção antes da invalidação.
         Activity activity = activity("id", "user");
         when(repository.findById("id")).thenReturn(Optional.empty());
         when(cache.listRevisionBeforeWrite("user")).thenReturn("old-list");
@@ -51,8 +56,10 @@ class ActivityKafkaPersistenceServiceTest {
         verify(cache, never()).invalidateList(anyString(), any());
     }
 
+    /** Verifica criptografia e invalidação das revisões antigas somente após salvar. */
     @Test
     void updateUsesOldRevisionsAndInvalidatesOnlyAfterSaving() {
+        // Prepara revisões anteriores para conferir os argumentos usados na limpeza.
         Activity activity = activity("id", "user");
         activity.setCacheRevision("old-item");
         when(repository.findByIdAndUserId("id", "user")).thenReturn(Optional.of(activity));
@@ -61,6 +68,7 @@ class ActivityKafkaPersistenceServiceTest {
         service.updateActivityKafka(ActivityEvent.builder().id("id").userId("user").build(),
                 new ActivityWritePayload("title", null, true));
 
+        // Confere a cifra e usa inOrder para provar que salvar antecede as invalidações.
         assertNull(activity.getTitle());
         assertEquals("title", cipher.decrypt(activity.getEncryptedTitle(), "id", "user"));
         assertNotNull(activity.getCacheRevision());
@@ -72,8 +80,10 @@ class ActivityKafkaPersistenceServiceTest {
         order.verify(cache).invalidateList("user", "old-list");
     }
 
+    /** Verifica propagação de falhas de atualização e auditoria sem invalidar o cache. */
     @Test
     void updateAndAuditFailuresPropagateWithoutCacheInvalidation() {
+        // Uma falha ao salvar atividade deve propagar sem remover entradas do cache.
         Activity activity = activity("id", "user");
         when(repository.findByIdAndUserId("id", "user")).thenReturn(Optional.of(activity));
         when(repository.save(activity)).thenThrow(new DataAccessResourceFailureException("offline"));
@@ -83,11 +93,13 @@ class ActivityKafkaPersistenceServiceTest {
         verify(cache, never()).invalidateActivity(anyString(), anyString(), any());
         verify(cache, never()).invalidateList(anyString(), any());
 
+        // A persistência de auditoria também deve propagar a falha do repositório.
         ActivityLog log = new ActivityLog();
         when(logs.save(log)).thenThrow(new DataAccessResourceFailureException("offline"));
         assertThrows(DataAccessResourceFailureException.class, () -> service.saveLogKafka(log));
     }
 
+    /** Cria uma atividade mínima com ID e proprietário para os testes. */
     private Activity activity(String id, String userId) {
         Activity activity = new Activity();
         activity.setId(id);

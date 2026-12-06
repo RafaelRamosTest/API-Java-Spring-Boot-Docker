@@ -35,12 +35,15 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
+/** Verifica a privacidade e os metadados dos registros de auditoria com dependências simuladas pelo Mockito. */
 class AuditLogTest {
 
     private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
 
+    /** Verifica que leituras e escritas publicam metadados sem conteúdo ou erros sensíveis. */
     @Test
     void publishesOnlyMetadataForReadsAndWrites() {
+        // Simula o produtor para inspecionar eventos sem enviar mensagens ao Kafka.
         ActivityProducer producer = mock(ActivityProducer.class);
         AuditLogPublisher publisher = new AuditLogPublisher(producer);
 
@@ -54,6 +57,7 @@ class AuditLogTest {
                 null, "secret response".getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8),
                 "user", "GET /activities");
 
+        // Captura os sete eventos e verifica os metadados e a ausência de conteúdo sensível.
         ArgumentCaptor<ActivityEvent> events = ArgumentCaptor.forClass(ActivityEvent.class);
         verify(producer, times(7)).publishEvent(eq(KafkaConfigEnum.LOGS), events.capture());
         ActivityLog read = (ActivityLog) events.getAllValues().get(0).getPayload();
@@ -75,8 +79,10 @@ class AuditLogTest {
         }
     }
 
+    /** Verifica a sanitização de conteúdo e erros em logs legados consumidos. */
     @Test
     void consumesLegacyLogsWithoutPersistingContentOrRawErrors() {
+        // O JSON legado contém campos privados que não devem chegar à persistência.
         ActivityKafkaPersistenceService persistence = mock(ActivityKafkaPersistenceService.class);
         ActivityMapper activityMapper = Mappers.getMapper(ActivityMapper.class);
         ActivityConsumer consumer = new ActivityConsumer(mapper, persistence, activityMapper);
@@ -90,6 +96,7 @@ class AuditLogTest {
 
         consumer.consumeLog(message);
 
+        // Captura o objeto sanitizado e confere a rota normalizada e a mensagem genérica.
         ArgumentCaptor<ActivityLog> saved = ArgumentCaptor.forClass(ActivityLog.class);
         verify(persistence).saveLogKafka(saved.capture());
         ActivityLog log = saved.getValue();
@@ -99,8 +106,10 @@ class AuditLogTest {
         assertFalse(mapper.valueToTree(log).toString().contains("secret"));
     }
 
+    /** Verifica a normalização da rota e a ocultação de caminhos desconhecidos. */
     @Test
     void usesMatchedRouteAndDoesNotExposeUnknownPaths() {
+        // O padrão associado pelo Spring evita registrar o identificador concreto da URL.
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/activities/private-id");
         request.setAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, "/activities/{id}");
         assertEquals("GET /activities/{id}", AuditRoute.fromRequest(request));
@@ -109,8 +118,10 @@ class AuditLogTest {
         assertEquals("GET [rota desconhecida]", AuditRoute.fromRequest(request));
     }
 
+    /** Verifica a auditoria dos IDs solicitados sem alterar as respostas do serviço. */
     @Test
     void serviceAuditsTheRequestedActivityIdWithoutChangingResponses() {
+        // Simula o repositório e uma falha de Redis para exercitar a leitura pela origem.
         ActivityRepository repository = mock(ActivityRepository.class);
         Activity activity = new Activity();
         activity.setId("activity-1");
@@ -129,6 +140,7 @@ class AuditLogTest {
                         new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32]))),
                 mock(com.exemple.activity.service.ExternalActivityClient.class));
 
+        // Compara as respostas com os identificadores enviados à auditoria em cada operação.
         assertEquals("private title", service.getActivityById("activity-1", "user",
                 "GET /activities/{id}").getTitle());
         verify(publisher).publishSuccess("user", "GET /activities/{id}", 1, "activity-1");
@@ -141,8 +153,10 @@ class AuditLogTest {
         verify(publisher).publishAcceptedLogUpdate("user", "PUT /activities/update/{id}", "activity-1");
     }
 
+    /** Verifica que a auditoria de exceções não divulga detalhes sensíveis. */
     @Test
     void exceptionAuditDoesNotPublishExceptionDetails() throws Exception {
+        // Provoca uma exceção com segredo e captura a mensagem serializada para o Kafka.
         ActivityProducer producer = mock(ActivityProducer.class);
         GlobalExceptionHandler handler = new GlobalExceptionHandler(producer, mapper);
         MockHttpServletRequest request = new MockHttpServletRequest("PUT", "/activities/update/private-id");
@@ -151,6 +165,7 @@ class AuditLogTest {
 
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
         verify(producer).publishActivity(eq(KafkaConfigEnum.LOGS), message.capture());
+        // A auditoria mantém a rota parametrizada, mas troca o detalhe por mensagem segura.
         JsonNode payload = mapper.readTree(message.getValue()).get("payload");
         assertEquals("PUT /activities/update/{id}", payload.get("route").asText());
         assertEquals("Falha na operação", payload.get("errorMessage").asText());

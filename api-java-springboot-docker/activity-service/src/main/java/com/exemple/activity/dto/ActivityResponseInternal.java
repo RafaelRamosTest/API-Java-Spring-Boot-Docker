@@ -8,6 +8,11 @@ import lombok.NoArgsConstructor;
 
 import java.time.Instant;
 
+/**
+ * DTO de resposta de atividade interna, incluindo datas de criação e atualização.
+ * O Jackson omite valores nulos; Lombok gera acessores, métodos utilitários,
+ * construtores e builder.
+ */
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -20,13 +25,3 @@ public class ActivityResponseInternal {
     Instant createDate;
     Instant updateDate;
 }
-
-/*
-@Data: Substituiu todos os getters, setters, toString(), equals() e hashCode().
-
-@NoArgsConstructor: Cria o construtor padrão sem argumentos (public ActivityCreateRequest() {}), necessário para frameworks como Jackson (serialização JSON) e Spring.
-
-@AllArgsConstructor: Cria o construtor com todos os parâmetros que você tinha definido manualmente.
-
-@Builder: implementa o padrão Builder, permitindo construir objetos de forma fluida.
-*/

@@ -23,6 +23,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+/** Serializa e publica mensagens Kafka, aguardando a confirmação dentro do prazo configurado. */
 @Service
 public class ActivityProducer {
 
@@ -31,6 +32,7 @@ public class ActivityProducer {
     private final ObjectMapper mapper;
     private final KafkaSettings settings;
 
+    /** Recebe o KafkaTemplate, o serializador JSON e as configurações de publicação. */
     public ActivityProducer(
             KafkaTemplate<String, String> kafkaTemplate,
             ObjectMapper mapper,
@@ -41,11 +43,14 @@ public class ActivityProducer {
     }
 
     // Recebe o tópico por parâmetro dinamicamente
+    /** Publica um JSON já serializado no tópico correspondente à configuração. */
     public void publishActivity(KafkaConfigEnum config, String activityJson) {
         send(config, null, activityJson);
     }
 
+    /** Serializa um evento e o publica usando seu ID como chave Kafka. */
     public void publishEvent(KafkaConfigEnum config, ActivityEvent event) {
+        // Serializa antes de enviar; falhas de conversão não devem gerar uma mensagem parcial.
         String jsonMessage;
         try {
             jsonMessage = mapper.writeValueAsString(event);
@@ -53,21 +58,26 @@ public class ActivityProducer {
             throw new IllegalArgumentException("Falha ao serializar evento Kafka", e);
         }
 
+        // Usa o ID como chave Kafka e só registra confirmação depois que o envio termina.
         send(config, event.getId(), jsonMessage);
         log.atInfo().addKeyValue("eventType", event.getEventType())
                 .addKeyValue("topic", settings.topic(config)).log("Kafka event confirmed");
     }
 
+    /** Envia o registro e traduz falhas de publicação para erro de dependência. */
     private void send(KafkaConfigEnum config, String key, String payload) {
         try {
+            // O futuro do Kafka é aguardado para que a falha seja comunicada ao chamador.
             sendAndConfirm(kafkaTemplate.send(record(config, key, payload)), config);
         } catch (KafkaException | org.springframework.kafka.KafkaException e) {
             throw new DependencyUnavailableException("Falha ao publicar evento Kafka", e);
         }
     }
 
+    /** Monta o registro Kafka e propaga o identificador de correlação quando presente no MDC. */
     private ProducerRecord<String, String> record(KafkaConfigEnum config, String key, String payload) {
         ProducerRecord<String, String> record = new ProducerRecord<>(settings.topic(config), key, payload);
+        // Propaga o identificador do contexto de logs no cabeçalho, quando existir.
         String correlationId = MDC.get(CorrelationContext.MDC_KEY);
         if (correlationId != null) {
             record.headers().add(CorrelationContext.HEADER,
@@ -76,12 +86,15 @@ public class ActivityProducer {
         return record;
     }
 
+    /** Aguarda a confirmação do envio e trata interrupções, falhas e expiração do prazo. */
     private void sendAndConfirm(
             CompletableFuture<SendResult<String, String>> sendResult,
             KafkaConfigEnum config) {
         try {
+            // Limita a espera pela confirmação do broker ao prazo configurado.
             sendResult.get(settings.sendTimeout().toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
+            // Restaura a interrupção para que outras camadas possam observá-la.
             Thread.currentThread().interrupt();
             throw new DependencyUnavailableException("Publicação interrompida no tópico " + settings.topic(config), e);
         } catch (ExecutionException | TimeoutException e) {

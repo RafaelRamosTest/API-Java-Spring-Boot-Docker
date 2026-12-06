@@ -12,30 +12,35 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtDecoders;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 
+/** Configura a autenticação JWT e as regras de acesso HTTP e por método do Spring Security. */
 @Configuration
-@EnableMethodSecurity // <-- Adicione isso para ativar as anotações nos controllers
+@EnableMethodSecurity // Ativa as anotações de segurança em métodos.
 public class SecurityConfig {
 
+    /** Libera token e documentação, protege as demais rotas e configura o tratamento de erros. */
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http, SecurityErrorHandler securityErrors) throws Exception {
         http
-                // 1. Desabilita o CSRF (essencial para APIs No Stateless)
+                // 1. Desabilita a proteção CSRF para esta API.
                 .csrf(csrf -> csrf.disable())
 
                 // 2. Configura as regras de autorização
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/auth/token").permitAll() // Libera totalmente esta rota
+                        .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
                         .anyRequest().authenticated()              // Protege todo o resto
                 )
 
-                // 3. Configura o Resource Server usando as propriedades do Spring Boot
+                // 3. Configura o tratamento de erros e o Resource Server.
                 .exceptionHandling(errors -> errors.authenticationEntryPoint(securityErrors)
                         .accessDeniedHandler(securityErrors))
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults())
                         .authenticationEntryPoint(securityErrors).accessDeniedHandler(securityErrors)
                         .withObjectPostProcessor(new ObjectPostProcessor<BearerTokenAuthenticationFilter>() {
+                            /** Encaminha falhas do filtro de token ao tratamento de segurança da aplicação. */
                             @Override
                             public <O extends BearerTokenAuthenticationFilter> O postProcess(O filter) {
+                                // Aplica o mesmo tratamento a falhas ocorridas no próprio filtro bearer.
                                 filter.setAuthenticationFailureHandler(securityErrors::commence);
                                 return filter;
                             }

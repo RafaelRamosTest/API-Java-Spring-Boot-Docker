@@ -9,6 +9,12 @@ import org.springframework.data.mongodb.core.mapping.FieldType;
 
 import java.time.Instant;
 
+/**
+ * Documento da coleção MongoDB {@code activities}, com dados da atividade,
+ * proprietário, datas e revisão de cache. O Spring Data identifica o ID e
+ * declara um índice descendente por timestamp; Lombok gera os acessores e
+ * métodos utilitários.
+ */
 @Document(collection = "activities")
 @Data
 @CompoundIndex(name = "idx_timestamp_desc", def = "{'timestamp': -1}")

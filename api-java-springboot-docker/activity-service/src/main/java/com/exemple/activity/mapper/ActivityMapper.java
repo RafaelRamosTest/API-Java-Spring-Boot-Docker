@@ -9,11 +9,22 @@ import org.mapstruct.*;
 import java.time.Instant;
 import java.util.List;
 
-// Indica ao MapStruct que é uma interface de mapeamento e faz o Spring gerenciá-la como Bean (@Component), além de importar as classes Instant, ActivityEvent e TSID para uso nas expressões Java.
+/**
+ * Define conversões entre eventos, documentos e DTOs de resposta.
+ * O MapStruct gera a implementação como bean Spring e disponibiliza os tipos
+ * indicados em {@code imports} para as expressões Java dos mapeamentos.
+ */
 @Mapper(componentModel = "spring", imports = {Instant.class, ActivityEvent.class, TSID.class})
 public interface ActivityMapper {
 
-    // 🔴 Garante que NUNCA sobrescreva: gera um novo TSID único para a chave primária do LOG
+    /**
+     * Converte evento e payload em uma atividade, gerando ID e datas.
+     * O título em texto é ignorado e o título criptografado vem do payload.
+     * @param event envelope com usuário e tipo da operação
+     * @param dto dados de escrita
+     * @return documento de atividade mapeado
+     */
+    // Gera um novo TSID para a chave primária da atividade.
     @Mapping(target = "id", expression = "java(String.valueOf(TSID.fast().toLong()))")
     // O título é persistido exclusivamente no campo criptografado.
     @Mapping(target = "title", ignore = true)
@@ -29,9 +40,14 @@ public interface ActivityMapper {
     // Gera o timestamp da data/hora atual no momento da conversão para a última atualização do registro.
     @Mapping(target = "timestampUpdate", expression = "java(Instant.now())")
     @Mapping(target = "cacheRevision", ignore = true)
-    // Converte os dados do evento e do payload de escrita em uma entidade Activity.
     Activity activityEntity(ActivityEvent event, ActivityWritePayload dto);
 
+    /**
+     * Combina informações do evento e do log de origem em um documento de log.
+     * @param event envelope com usuário e tipo da operação
+     * @param dto log de origem, com ID e timestamp opcionais
+     * @return documento de log mapeado
+     */
     // Define o ID do log: utiliza o ID existente do dto ou gera um novo TSID de 64 bits caso seja nulo.
     @Mapping(target = "id", expression = "java(dto.getId() != null ? dto.getId() : String.valueOf(TSID.fast().toLong()))")
     // Extrai o 'userId' do evento Kafka e o insere no registro de log.
@@ -50,9 +66,15 @@ public interface ActivityMapper {
     @Mapping(target = "status", source = "dto.status")
     // Mapeia a mensagem genérica de erro.
     @Mapping(target = "errorMessage", source = "dto.errorMessage")
-    // Converte os dados do evento do Kafka e o objeto ActivityLog de origem em um novo documento ActivityLog completo.
     ActivityLog toActivityLog(ActivityEvent event, ActivityLog dto);
 
+    /**
+     * Atualiza a entidade existente com valores não nulos do payload, preservando
+     * ID, proprietário e data de criação; atualiza também a data de alteração.
+     * @param event envelope com o tipo da operação
+     * @param dto dados de escrita
+     * @param entity entidade alterada pelo MapStruct no próprio objeto
+     */
     // Configura o MapStruct para ignorar propriedades nulas recebidas no DTO, permitindo atualizações parciais.
     @BeanMapping(nullValuePropertyMappingStrategy = NullValuePropertyMappingStrategy.IGNORE)
     // Ignora a alteração do ID para manter o identificador original já existente no MongoDB.
@@ -68,23 +90,40 @@ public interface ActivityMapper {
     // Sobrescreve o campo 'timestampUpdate' com a data e hora exatas de quando a atualização parcial foi executada.
     @Mapping(target = "timestampUpdate", expression = "java(Instant.now())")
     @Mapping(target = "cacheRevision", ignore = true)
-    // Aplica as alterações enviadas no DTO diretamente sobre uma instância já existente da entidade Activity (@MappingTarget).
     void updateEntityFromDto(ActivityEvent event, ActivityWritePayload dto, @MappingTarget Activity entity);
 
-    // Mapeia uma única entidade Activity para ActivityResponse
+    /**
+     * Converte uma atividade para o formato de resposta externo.
+     * @param activity atividade de origem
+     * @return resposta externa mapeada
+     */
     @Mapping(target = "id", source = "id")
     @Mapping(target = "title", source = "title")
     @Mapping(target = "completed", source = "completed")
     ActivityResponseExternal toActivityResponse(Activity activity);
-    // O MapStruct gera automaticamente a iteração da lista usando o méto-do de conversão individual acima
+    /**
+     * Converte uma lista usando o mapeamento individual para resposta externa.
+     * @param activities atividades de origem
+     * @return lista de respostas externas
+     */
     List<ActivityResponseExternal> toActivityResponseList(List<Activity> activities);
 
-    // 🔴 Mapeamento exclusivo para o modelo do seu MongoDB local
+    /**
+     * Converte uma atividade para a resposta interna, incluindo as datas.
+     * @param activity atividade de origem
+     * @return resposta interna mapeada
+     */
     @Mapping(target = "id", source = "id")
     @Mapping(target = "title", source = "title")
     @Mapping(target = "completed", source = "completed")
     @Mapping(target = "createDate", source = "timestamp")
     @Mapping(target = "updateDate", source = "timestampUpdate")
     ActivityResponseInternal toActivityResponseInternal(Activity activity);
+
+    /**
+     * Converte uma lista usando o mapeamento individual para resposta interna.
+     * @param activities atividades de origem
+     * @return lista de respostas internas
+     */
     List<ActivityResponseInternal> toActivityResponseInternalList(List<Activity> activities);
 }

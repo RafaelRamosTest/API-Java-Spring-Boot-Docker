@@ -76,15 +76,6 @@ Esta análise cobre as classes Java do serviço e as configurações diretamente
 - Os DTOs usam validação Jakarta, embora seja necessário ativá-la nos endpoints com `@Valid`.
 - Os tópicos Kafka são referenciados por uma enumeração em parte da implementação.
 
-## Problemas prioritários e melhorias
-
-
-### 7. Configuração e dependências
-
-
-
-O Redis é utilizado no cache dos GETs, com validade de 24 horas. O README documenta a
-configuração local e as limitações da invalidação após persistência assíncrona.
 
 ### 8. Estrutura e manutenção
 

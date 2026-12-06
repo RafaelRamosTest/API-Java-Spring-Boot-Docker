@@ -4,6 +4,10 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+/**
+ * DTO com identificador, nome e descrição de uma atividade.
+ * Lombok gera os acessores, métodos utilitários e construtores declarados pelas anotações.
+ */
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -12,11 +16,3 @@ public class ActivityDTO {
     private String name;
     private String description;
 }
-
-/*
-@Data: Substituiu todos os getters, setters, toString(), equals() e hashCode().
-
-@NoArgsConstructor: Cria o construtor padrão sem argumentos (public ActivityCreateRequest() {}), necessário para frameworks como Jackson (serialização JSON) e Spring.
-
-@AllArgsConstructor: Cria o construtor com todos os parâmetros que você tinha definido manualmente.
-*/

@@ -22,20 +22,25 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
+/** Testa o cliente de atividades externas com respostas HTTP simuladas. */
 class ExternalActivityClientTest {
     private static final String URL = "https://example.test/custom/activities";
     private ExternalActivityClient client;
     private MockRestServiceServer server;
 
+    /** Prepara o cliente e o servidor simulado que intercepta suas requisições HTTP. */
     @BeforeEach
     void setUp() {
+        // O servidor simulado intercepta as chamadas do RestTemplate usado pelo cliente.
         RestTemplate restTemplate = new Auth0Config().externalActivitiesRestTemplate(3000, 5000);
         server = MockRestServiceServer.createServer(restTemplate);
         client = new ExternalActivityClient(restTemplate, URL);
     }
 
+    /** Verifica a conversão de uma resposta JSON em atividades. */
     @Test
     void returnsActivitiesFromExternalApi() {
+        // Devolve JSON conhecido para verificar desserialização e chamada à URL configurada.
         server.expect(requestTo(URL)).andRespond(withSuccess(
                 "[{\"id\":\"1\",\"title\":\"Example\",\"completed\":true}]", MediaType.APPLICATION_JSON));
         var result = client.listActivities();
@@ -44,22 +49,28 @@ class ExternalActivityClientTest {
         server.verify();
     }
 
+    /** Verifica que uma resposta sem corpo produz uma lista vazia. */
     @Test
     void returnsEmptyListForEmptyBody() {
+        // Uma resposta sem corpo deve ser interpretada como coleção vazia.
         server.expect(requestTo(URL)).andRespond(withSuccess());
         assertEquals(0, client.listActivities().size());
         server.verify();
     }
 
+    /** Verifica que falha HTTP da API externa se torna erro de dependência indisponível. */
     @Test
     void convertsHttpFailureToUnavailableDependency() {
+        // Mesmo um 404 externo representa indisponibilidade da dependência, não do recurso local.
         server.expect(requestTo(URL)).andRespond(withStatus(HttpStatus.NOT_FOUND));
         assertThrows(DependencyUnavailableException.class, client::listActivities);
         server.verify();
     }
 
+    /** Verifica que URLs inválidas impedem o contexto Spring de iniciar. */
     @Test
     void invalidUrlPreventsApplicationContextFromStarting() {
+        // Sobe contextos isolados para rejeitar URLs malformadas e aceitar a URL válida.
         var contextRunner = new ApplicationContextRunner()
                 .withBean("externalActivitiesRestTemplate", RestTemplate.class)
                 .withBean(ExternalActivityClient.class);
@@ -72,24 +83,31 @@ class ExternalActivityClientTest {
                 org.assertj.core.api.Assertions.assertThat(context).hasNotFailed());
     }
 
+    /** Verifica que respostas maiores que um MiB são rejeitadas. */
     @Test
     void rejectsResponsesLargerThanOneMiB() {
+        // O JSON ultrapassa o limite de tamanho e deve ser recusado.
         String response = "[{\"title\":\"" + "a".repeat(1024 * 1024) + "\"}]";
         server.expect(requestTo(URL)).andRespond(withSuccess(response, MediaType.APPLICATION_JSON));
         assertThrows(DependencyUnavailableException.class, client::listActivities);
         server.verify();
     }
 
+    /** Verifica que a leitura para ao ultrapassar um MiB mesmo sem Content-Length. */
     @Test
     void stopsReadingOversizedBodyWithoutContentLength() {
+        // O fluxo instrumentado conta bytes sem depender do cabeçalho Content-Length.
         byte[] response = new byte[2 * 1024 * 1024];
         AtomicInteger bytesRead = new AtomicInteger();
         server.expect(requestTo(URL)).andRespond(request -> new MockClientHttpResponse(response, HttpStatus.OK) {
+            /** Fornece um fluxo que contabiliza os bytes lidos pelo cliente. */
             @Override
             public InputStream getBody() throws IOException {
                 return new FilterInputStream(super.getBody()) {
+                    /** Conta os bytes lidos no bloco para verificar o limite. */
                     @Override
                     public int read(byte[] b, int off, int len) throws IOException {
+                        // Conta apenas leituras efetivas, sem somar o marcador de fim do fluxo.
                         int count = in.read(b, off, len);
                         if (count > 0) {
                             bytesRead.addAndGet(count);
@@ -99,22 +117,27 @@ class ExternalActivityClientTest {
                 };
             }
         });
+        // Basta ler um byte além do limite para rejeitar o corpo sem consumi-lo inteiro.
         assertThrows(DependencyUnavailableException.class, client::listActivities);
         assertEquals(1024 * 1024 + 1, bytesRead.get());
         server.verify();
     }
 
+    /** Verifica que o cliente não lê o corpo de uma resposta HTTP de erro. */
     @Test
     void doesNotReadErrorResponseBody() {
+        // O corpo de erro é instrumentado para detectar qualquer tentativa de leitura.
         AtomicInteger bodyReads = new AtomicInteger();
         server.expect(requestTo(URL)).andRespond(request ->
                 new MockClientHttpResponse(new byte[2 * 1024 * 1024], HttpStatus.BAD_GATEWAY) {
+                    /** Conta tentativas de acesso ao corpo da resposta de erro. */
                     @Override
                     public InputStream getBody() throws IOException {
                         bodyReads.incrementAndGet();
                         return super.getBody();
                     }
 
+                    /** Impede que o fechamento da resposta leia o corpo durante o teste. */
                     @Override
                     public void close() {
                     }
@@ -124,8 +147,10 @@ class ExternalActivityClientTest {
         server.verify();
     }
 
+    /** Verifica que uma resposta com exatamente um MiB é aceita. */
     @Test
     void acceptsResponseExactlyAtLimit() {
+        // Calcula o preenchimento para que o JSON completo tenha exatamente um MiB.
         String prefix = "[{\"title\":\"";
         String suffix = "\"}]";
         String response = prefix + "a".repeat(1024 * 1024 - prefix.length() - suffix.length()) + suffix;

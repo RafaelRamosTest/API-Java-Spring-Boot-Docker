@@ -26,6 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+/** Testa a desativação da simulação de erros no contexto Spring e nas requisições MockMvc. */
 @WebMvcTest(controllers = ActivityController.class,
         properties = {"AUTH0_DOMAIN=auth.example.com", "app.mock-error.enabled=false"})
 @Import({SecurityConfig.class, SecurityErrorHandler.class, DevErrorSimulationConfig.class})
@@ -36,8 +37,10 @@ class DevErrorSimulationDisabledTest {
     @MockBean private ActivityService service;
     @MockBean private ActivityProducer producer;
 
+    /** Verifica que a configuração exige habilitação explícita. */
     @Test
     void simulationIsDisabledByDefaultAndRequiresExplicitEnablement() {
+        // Remove propriedades externas para testar o padrão sem influência do ambiente.
         ApplicationContextRunner contextRunner = new ApplicationContextRunner()
                 .withInitializer(context -> {
                     context.getEnvironment().getPropertySources()
@@ -46,6 +49,7 @@ class DevErrorSimulationDisabledTest {
                             .remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
                 })
                 .withUserConfiguration(DevErrorSimulationConfig.class);
+        // Compara a ausência da propriedade com os valores explícitos false e true.
         contextRunner.run(context -> {
             assertThat(context.getEnvironment().containsProperty("app.mock-error.enabled")).isFalse();
             assertThat(context).doesNotHaveBean(DevErrorSimulationConfig.class);
@@ -56,8 +60,10 @@ class DevErrorSimulationDisabledTest {
                 .run(context -> assertThat(context).hasSingleBean(DevErrorSimulationConfig.class));
     }
 
+    /** Verifica que o cabeçalho de simulação não altera a criação quando o recurso está desativado. */
     @Test
     void headerDoesNotChangeNormalBehaviorWhenDisabled() throws Exception {
+        // Simula autenticação e criação bem-sucedidas apesar do cabeçalho de erro.
         when(decoder.decode("valid")).thenReturn(Jwt.withTokenValue("valid")
                 .header("alg", "RS256").subject("user-1").issuedAt(Instant.now())
                 .expiresAt(Instant.now().plusSeconds(60)).build());

@@ -1,6 +1,8 @@
 # Activity Service API 🚀
 
-Uma API robusta desenvolvida em Java com Spring Boot utilizando arquitetura orientada a eventos (EDA). O ecossistema gerencia o registro e monitoramento de atividades integrado ao Apache Kafka e persistência poliglota utilizando MongoDB local corporativo/físico fora do ecossistema de containers do Docker.
+Uma API robusta desenvolvida em Java com Spring Boot utilizando arquitetura orientada a eventos (EDA). 
+O ecossistema gerencia o registro e monitoramento de atividades integrado ao Apache Kafka e persistência 
+poliglota utilizando MongoDB local corporativo/físico fora do ecossistema de containers do Docker.
 
 ---
 
@@ -290,15 +292,14 @@ A URL consultada por `GET /activities` pode ser alterada com `ACTIVITY_EXTERNAL_
 (`app.external.activities.url`). O padrão é
 `https://fakerestapi.azurewebsites.net/api/v1/Activities`; a aplicação exige uma URL HTTP ou HTTPS
 válida na inicialização. No Docker Compose, a variável pode ser definida no `.env` ou no ambiente.
-O cache externo existente pode manter respostas da URL anterior por até 24 horas.
+Cada consulta acessa a API externa diretamente, sem usar o Redis.
 
 As chamadas HTTP à API externa e ao Auth0 usam `RestTemplate` com tempo limite de conexão e de
 leitura configuráveis, respectivamente, por `HTTP_CONNECT_TIMEOUT_MS` (padrão: `3000`) e
 `HTTP_READ_TIMEOUT_MS` (padrão: `5000`). Os valores são em milissegundos e devem ser positivos.
 O timeout de leitura limita o tempo de espera por dados, não a duração total da operação.
 A resposta da API externa é limitada a 1 MiB (1.048.576 bytes) antes da conversão: se exceder
-esse limite, a API retorna HTTP 503 e não armazena a resposta parcial no cache. Entradas externas
-anteriores já armazenadas no Redis podem permanecer disponíveis até o TTL de 24 horas.
+esse limite, a API retorna HTTP 503.
 
 ### Docker Compose
 
@@ -320,12 +321,24 @@ O Redis é destinado somente ao desenvolvimento local: não possui autenticaçã
 `6379` é publicada apenas em `127.0.0.1` e seus dados não são persistidos em volume. Outros
 containers na mesma rede Docker também podem acessá-lo; não use essa configuração em produção.
 
+### Documentação Swagger
+
+Com a aplicação em execução, acesse `http://localhost:8082/swagger-ui/index.html`. A especificação
+OpenAPI em JSON está disponível em `http://localhost:8082/v3/api-docs`. A documentação é pública,
+mas as rotas de atividades continuam exigindo autenticação.
+
+Para testar uma atividade, obtenha um token com `POST /auth/token`, clique em **Authorize** na
+interface e informe o valor do token JWT. Depois selecione o endpoint e use **Try it out**. O
+token é enviado nas requisições como Bearer; o Spring Security continua responsável por validá-lo.
+Antes de usar em produção, restrinja o acesso à documentação ou desative-a conforme a política
+do ambiente (`springdoc.api-docs.enabled=false` e `springdoc.swagger-ui.enabled=false`).
+
 ### Cache das consultas
 
-Os GETs de atividades usam Redis com validade de 24 horas e chaves isoladas por usuário.
+Os GETs de atividades internas usam Redis com validade de 24 horas e chaves isoladas por usuário.
 Os títulos são armazenados criptografados no cache; a auditoria continua sendo publicada em cada
 consulta, mesmo quando há um acerto no cache. Se o Redis estiver indisponível, a consulta usa
-MongoDB ou a API externa e registra a falha no log.
+MongoDB e registra a falha no log.
 
 Cada atividade persistida tem uma revisão própria no MongoDB. O cache de uma consulta por ID usa
 essa revisão; após persistir uma atualização, a chave Redis da versão anterior daquele ID é
@@ -337,9 +350,9 @@ gravar uma página nela. Uma leitura concorrente confere a revisão
 novamente e tenta novamente se o MongoDB mudou; após cinco mudanças durante a mesma consulta, a API
 responde 503 em vez de retornar um estado não confirmado. Cadastro não remove chaves de atividades existentes.
 
-O GET externo usa um cache separado e não é invalidado por cadastro ou atualização local. Seus
-dados podem mudar sem que haja escrita local; nesse caso, o cache pode manter dados antigos por até
-24 horas. As consultas internas leem as revisões no MongoDB primário a cada consulta, inclusive
+O GET externo consulta a API externa em cada requisição. Chaves externas criadas por versões
+anteriores deixam de ser usadas e expiram naturalmente em até 24 horas.
+As consultas internas leem as revisões no MongoDB primário a cada consulta, inclusive
 quando o Redis está indisponível; se a revisão não puder ser verificada, a consulta falha em vez de
 servir dados potencialmente antigos. Chaves v1/v2 não são varridas nem removidas em massa e podem
 expirar naturalmente em até 24 horas. Todos os processos que gravam atividades devem persistir uma

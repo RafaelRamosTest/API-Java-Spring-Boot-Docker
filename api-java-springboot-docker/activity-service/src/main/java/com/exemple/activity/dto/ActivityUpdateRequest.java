@@ -7,6 +7,11 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+/**
+ * Dados de atualização; o título deve ser não vazio e ter de 5 a 250 caracteres.
+ * Lombok gera acessores, métodos utilitários e construtores; o Jackson omite
+ * campos nulos na serialização.
+ */
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -17,10 +22,3 @@ public class ActivityUpdateRequest {
     private String title;
     private Boolean completed;
 }
-/*
-@Data: Substituiu todos os getters, setters, toString(), equals() e hashCode().
-
-@NoArgsConstructor: Cria o construtor padrão sem argumentos (public ActivityUpdateRequest() {}), necessário para frameworks como Jackson (serialização JSON) e Spring.
-
-@AllArgsConstructor: Cria o construtor com todos os parâmetros que você tinha definido manualmente.
-*/

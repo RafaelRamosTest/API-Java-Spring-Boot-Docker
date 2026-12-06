@@ -33,6 +33,7 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
 import java.time.Instant;
 import java.util.Map;
 
+/** Centraliza respostas de erro dos controllers e registra falhas para observabilidade e auditoria. */
 @RestControllerAdvice
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
@@ -40,23 +41,27 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     private final ActivityProducer activityProducer;
     private final ObjectMapper mapper;
 
+    /** Recebe o produtor Kafka e o serializador usados na auditoria de erros. */
     public GlobalExceptionHandler(ActivityProducer activityProducer, ObjectMapper mapper) {
         this.activityProducer = activityProducer;
         this.mapper = mapper;
     }
 
+    /** Converte a ausência de uma atividade em resposta HTTP 404. */
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<Object> handleNotFound(ResourceNotFoundException ex, HttpServletRequest request) {
         return respond(ex, request, HttpStatus.NOT_FOUND, "Atividade não encontrada",
                 "A atividade solicitada não foi encontrada.");
     }
 
+    /** Converte um cabeçalho de simulação inválido em resposta HTTP 400. */
     @ExceptionHandler(InvalidMockErrorException.class)
     public ResponseEntity<Object> handleInvalidMockError(InvalidMockErrorException ex, HttpServletRequest request) {
         return respond(ex, request, HttpStatus.BAD_REQUEST, "Requisição inválida",
                 "O cabeçalho X-Mock-Error deve ser 500 ou 503.");
     }
 
+    /** Converte falhas de disponibilidade das dependências em resposta HTTP 503. */
     @ExceptionHandler({DependencyUnavailableException.class, DataAccessResourceFailureException.class,
             TransientDataAccessResourceException.class})
     public ResponseEntity<Object> handleUnavailable(Exception ex, HttpServletRequest request) {
@@ -64,23 +69,28 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 "Não foi possível concluir a operação porque um serviço está indisponível.");
     }
 
+    /** Propaga erros de autenticação e autorização para o tratamento do Spring Security. */
     @ExceptionHandler({AccessDeniedException.class, AuthenticationException.class})
     public void propagateSecurityExceptions(RuntimeException ex) {
         throw ex;
     }
 
+    /** Trata exceções não específicas com uma resposta HTTP 500 sem expor detalhes internos. */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Object> handleInternalServerErrorException(Exception ex, HttpServletRequest request) {
         return respond(ex, request, HttpStatus.INTERNAL_SERVER_ERROR, "Erro interno no servidor",
                 "Não foi possível concluir a operação.");
     }
 
+    /** Padroniza erros tratados pelo Spring MVC, preservando status e cabeçalhos da resposta. */
     @Override
     protected ResponseEntity<Object> handleExceptionInternal(
             Exception ex, Object body, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+        // Sem requisição servlet, mantém o comportamento padrão da classe do Spring MVC.
         if (!(request instanceof ServletWebRequest servletRequest)) {
             return super.handleExceptionInternal(ex, body, headers, status, request);
         }
+        // Seleciona mensagens públicas sem expor detalhes internos da exceção.
         String error;
         String message;
         if (ex instanceof MethodArgumentNotValidException) {
@@ -108,17 +118,21 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             error = "Erro interno no servidor";
             message = "Não foi possível concluir a operação.";
         }
+        // Preserva o status e os cabeçalhos fornecidos pelo Spring na resposta padronizada.
         recordFailure(ex, servletRequest.getRequest(), status.value());
         return new ResponseEntity<>(ApiError.of(status.value(), error, message), headers, status);
     }
 
+    /** Registra a falha e cria uma resposta com o corpo de erro padronizado. */
     private ResponseEntity<Object> respond(Exception ex, HttpServletRequest request, HttpStatus status,
                                             String error, String message) {
         recordFailure(ex, request, status.value());
         return ResponseEntity.status(status).body(ApiError.of(status.value(), error, message));
     }
 
+    /** Registra a falha e tenta publicá-la para auditoria sem impedir a resposta se o envio falhar. */
     private void recordFailure(Exception ex, HttpServletRequest request, int statusCode) {
+        // Distingue erros do servidor dos erros de cliente e inclui a causa apenas no 500.
         if (statusCode >= 500) {
             var logEvent = log.atError().addKeyValue("httpStatus", statusCode)
                     .addKeyValue("errorType", ex.getClass().getName());
@@ -130,6 +144,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             log.atWarn().addKeyValue("httpStatus", statusCode)
                     .addKeyValue("errorType", ex.getClass().getName()).log("HTTP request failed");
         }
+        // A auditoria é uma tentativa independente: sua falha não substitui a resposta original.
         try {
             publishErrorLog(request, ex, statusCode);
         } catch (JsonProcessingException | RuntimeException e) {
@@ -138,8 +153,10 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         }
     }
 
+    /** Monta e publica no Kafka um evento de auditoria com contexto da requisição e do usuário. */
     private void publishErrorLog(HttpServletRequest request, Exception exception, int statusCode)
             throws JsonProcessingException {
+        // Recupera o sujeito do JWT autenticado, quando disponível, e classifica a operação HTTP.
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         String userId = authentication instanceof JwtAuthenticationToken jwt ? jwt.getToken().getSubject() : null;
         ActivityEvent.EventType eventType = switch (request.getMethod()) {
@@ -147,6 +164,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             case "PUT", "PATCH" -> ActivityEvent.EventType.UPDATE;
             default -> ActivityEvent.EventType.READ;
         };
+        // Prefere o ID informado pela exceção e usa o parâmetro da rota como alternativa.
         String activityId = exception instanceof DependencyUnavailableException unavailable
                 ? unavailable.getActivityId() : null;
         Object variables = request.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE);
@@ -154,6 +172,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             activityId = id;
         }
 
+        // Cria um identificador compartilhado pelo log e pelo evento enviado ao tópico de auditoria.
         String logId = String.valueOf(io.hypersistence.tsid.TSID.fast().toLong());
         ActivityLog errorLog = ActivityLog.builder()
                 .id(logId).activityId(activityId).eventType(eventType.name()).userId(userId)

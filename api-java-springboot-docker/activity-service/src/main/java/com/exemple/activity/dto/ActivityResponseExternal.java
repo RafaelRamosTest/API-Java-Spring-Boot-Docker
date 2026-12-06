@@ -6,6 +6,10 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+/**
+ * DTO de resposta de atividade externa; campos nulos são omitidos no JSON.
+ * Lombok gera acessores, métodos utilitários, construtores e builder.
+ */
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -19,11 +23,3 @@ public class ActivityResponseExternal {
     //Instant createDate;
     //Instant updateDate;
 }
-
-/*
-@Data: Substituiu todos os getters, setters, toString(), equals() e hashCode().
-
-@NoArgsConstructor: Cria o construtor padrão sem argumentos (public ActivityCreateRequest() {}), necessário para frameworks como Jackson (serialização JSON) e Spring.
-
-@AllArgsConstructor: Cria o construtor com todos os parâmetros que você tinha definido manualmente.
-*/

@@ -11,6 +11,11 @@ import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.Instant;
 
+/**
+ * Documento MongoDB de auditoria de operações e consultas de atividades.
+ * O Jackson omite valores nulos e ignora propriedades desconhecidas; Lombok
+ * gera acessores, métodos utilitários, construtores e builder.
+ */
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -22,8 +27,8 @@ public class ActivityLog {
 
     @Id
     private String id;
-    private String activityId;       // ID da atividade gerada (TSID)
-    private String eventType;        // "CREATE"
+    private String activityId;       // ID da atividade associada, quando disponível
+    private String eventType;        // Tipo da operação, por exemplo "CREATE" ou "READ"
     private String userId;           // Quem executou a requisição
     private Instant timestamp;       // Data/Hora da operação
     private String route;            // Endpoint/Rota acessada

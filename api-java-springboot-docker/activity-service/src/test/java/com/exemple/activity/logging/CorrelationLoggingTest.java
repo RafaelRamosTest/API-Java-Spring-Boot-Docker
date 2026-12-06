@@ -22,17 +22,21 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 
+/** Testa propagação de correlação e proteção de dados nos logs HTTP, Kafka e de auditoria. */
 class CorrelationLoggingTest {
 
     private static final String ID = "e34662d3-52b0-4c0a-b534-52355426fa90";
 
+    /** Limpa o contexto de logging para isolar os testes. */
     @AfterEach
     void clearContext() {
         MDC.clear();
     }
 
+    /** Verifica propagação do cabeçalho válido e restauração do contexto anterior. */
     @Test
     void filterValidatesHeaderSetsResponseAndRestoresContext() throws Exception {
+        // Preserva um valor anterior no MDC e fornece um cabeçalho de correlação válido.
         MDC.put("previous", "value");
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/activities/secret");
         request.addHeader(CorrelationContext.HEADER, ID);
@@ -42,13 +46,16 @@ class CorrelationLoggingTest {
             assertEquals(ID, MDC.get(CorrelationContext.MDC_KEY));
             assertEquals("GET", MDC.get("httpMethod"));
         });
+        // Fora da cadeia, o filtro restaura o contexto anterior e devolve o ID na resposta.
         assertEquals(ID, response.getHeader(CorrelationContext.HEADER));
         assertNull(MDC.get(CorrelationContext.MDC_KEY));
         assertEquals("value", MDC.get("previous"));
     }
 
+    /** Verifica substituição do ID inválido e limpeza do contexto mesmo quando ocorre exceção. */
     @Test
     void filterReplacesInvalidHeaderAndRestoresContextOnFailure() throws Exception {
+        // Um cabeçalho inválido e uma exceção na cadeia exercitam geração e limpeza do ID.
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/auth/token");
         request.addHeader(CorrelationContext.HEADER, "secret\ninvalid");
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -58,8 +65,10 @@ class CorrelationLoggingTest {
         assertNull(MDC.get(CorrelationContext.MDC_KEY));
     }
 
+    /** Verifica correlação por registro Kafka e restauração do contexto entre mensagens. */
     @Test
     void interceptorPropagatesHeaderAndClearsContextForNextRecord() {
+        // O interceptor substitui temporariamente o MDC pelo cabeçalho da primeira mensagem.
         KafkaCorrelationInterceptor interceptor = new KafkaCorrelationInterceptor();
         ConsumerRecord<Object, Object> first = new ConsumerRecord<>("topic", 0, 0, null, "payload");
         first.headers().add(CorrelationContext.HEADER, ID.getBytes(StandardCharsets.US_ASCII));
@@ -71,6 +80,7 @@ class CorrelationLoggingTest {
         assertEquals("value", MDC.get("previous"));
         assertNull(MDC.get(CorrelationContext.MDC_KEY));
 
+        // Na mensagem seguinte, um cabeçalho inválido gera outro UUID e não vaza contexto.
         ConsumerRecord<Object, Object> next = new ConsumerRecord<>("topic", 0, 1, null, "payload");
         next.headers().add(CorrelationContext.HEADER, "secret".getBytes(StandardCharsets.US_ASCII));
         interceptor.intercept(next, null);
@@ -82,8 +92,10 @@ class CorrelationLoggingTest {
         assertEquals("value", MDC.get("previous"));
     }
 
+    /** Verifica campos estruturados no log de console sem expor o ID privado da rota. */
     @Test
     void consolePatternContainsStructuredContextWithoutSensitiveDetails() throws Exception {
+        // Captura o evento do filtro e formata-o com o padrão de console da aplicação.
         Logger logger = (Logger) LoggerFactory.getLogger(CorrelationFilter.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
@@ -114,8 +126,10 @@ class CorrelationLoggingTest {
         }
     }
 
+    /** Verifica que o log de erro de auditoria não inclui a mensagem da exceção. */
     @Test
     void auditErrorDoesNotLogExceptionMessage() {
+        // Captura o log de auditoria para verificar o tipo sem mensagem ou stack trace sensível.
         Logger logger = (Logger) LoggerFactory.getLogger(AuditLogPublisher.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();

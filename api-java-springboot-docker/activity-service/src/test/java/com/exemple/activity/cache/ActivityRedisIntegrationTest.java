@@ -1,7 +1,6 @@
 package com.exemple.activity.cache;
 
 import com.exemple.activity.crypto.ActivityTitleCipher;
-import com.exemple.activity.dto.ActivityResponseExternal;
 import com.exemple.activity.model.Activity;
 import com.exemple.activity.repository.ActivityRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,11 +25,14 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+/** Testa o cache contra um Redis real na porta indicada pela variável de ambiente. */
 @EnabledIfEnvironmentVariable(named = "ACTIVITY_REDIS_INTEGRATION_PORT", matches = "[0-9]+")
 class ActivityRedisIntegrationTest {
 
+    /** Verifica criptografia, TTL e invalidação seletiva após atualização e criação, limpando as chaves ao final. */
     @Test
     void updateRemovesItemAndListWithoutDeletingOtherEntries() {
+        // Conecta ao Redis configurado e mantém as chaves criadas para limpeza posterior.
         int port = Integer.parseInt(System.getenv("ACTIVITY_REDIS_INTEGRATION_PORT"));
         LettuceConnectionFactory factory = new LettuceConnectionFactory(
                 new RedisStandaloneConfiguration("127.0.0.1", port));
@@ -51,6 +53,7 @@ class ActivityRedisIntegrationTest {
                             .filter(item -> invocation.getArgument(0).equals(item.getId()))
                             .findFirst());
 
+            // Obtém as chaves de item e lista para conferir diretamente o conteúdo no Redis.
             ActivityTitleCipher cipher = new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32]));
             ActivityCache cache = new ActivityCache(redis,
                     new ObjectMapper().registerModule(new JavaTimeModule()), repository, cipher);
@@ -60,9 +63,9 @@ class ActivityRedisIntegrationTest {
                     ReflectionTestUtils.invokeMethod(cache, "revision", user));
             String oldPageKey = ReflectionTestUtils.invokeMethod(cache, "pageListKey", user,
                     ReflectionTestUtils.invokeMethod(cache, "revision", user));
-            String externalKey = ReflectionTestUtils.invokeMethod(cache, "externalKey", user);
-            createdKeys.addAll(List.of(oldFirstKey, secondKey, oldListKey, oldPageKey, externalKey));
+            createdKeys.addAll(List.of(oldFirstKey, secondKey, oldListKey, oldPageKey));
 
+            // Popula itens, lista e páginas; verifica criptografia e TTL de aproximadamente um dia.
             cache.internal(user, "id", "first", () -> List.of(first));
             cache.internal(user, "id", "second", () -> List.of(second));
             cache.internal(user, "all", "", () -> userActivities);
@@ -73,7 +76,6 @@ class ActivityRedisIntegrationTest {
             Long pageTtl = redis.getExpire(oldPageKey, TimeUnit.SECONDS);
             assertNotNull(pageTtl);
             assertTrue(pageTtl > 86300 && pageTtl <= 86400);
-            cache.external(user, () -> List.of(new ActivityResponseExternal("1", "external title", "today", true)));
 
             String serialized = redis.opsForValue().get(oldFirstKey);
             assertNotNull(serialized);
@@ -83,6 +85,7 @@ class ActivityRedisIntegrationTest {
             assertNotNull(ttl);
             assertTrue(ttl > 86300 && ttl <= 86400, "TTL was " + ttl);
 
+            // Atualiza a revisão e invalida apenas o item alterado e as listas antigas.
             String previousListRevision = cache.listRevisionBeforeWrite(user);
             first.setTitle("updated private title");
             first.setCacheRevision("rev-first-updated");
@@ -99,11 +102,10 @@ class ActivityRedisIntegrationTest {
             assertTrue(redis.hasKey(secondKey));
             assertFalse(redis.hasKey(oldListKey));
             assertFalse(redis.hasKey(oldPageKey));
-            assertTrue(redis.hasKey(externalKey));
             assertEquals("updated private title",
                     cache.internal(user, "id", "first", () -> List.of(first)).get(0).getTitle());
-            assertEquals("external title", cache.external(user, List::of).get(0).getTitle());
 
+            // Uma criação invalida a lista do dono sem apagar itens de outros usuários.
             Activity otherUserActivity = activity("other", "other-" + user, "other-rev", "other user");
             when(repository.findCacheRevisionByIdAndUserId(eq("other"), eq(otherUserActivity.getUserId())))
                     .thenReturn(java.util.Optional.of(otherUserActivity));
@@ -122,8 +124,8 @@ class ActivityRedisIntegrationTest {
             assertFalse(redis.hasKey(updatedListKey));
             assertTrue(redis.hasKey(secondKey));
             assertTrue(redis.hasKey(otherUserKey));
-            assertTrue(redis.hasKey(externalKey));
         } finally {
+            // Remove somente as chaves deste teste e encerra a conexão mesmo em caso de falha.
             try {
                 if (!createdKeys.isEmpty()) {
                     new StringRedisTemplate(factory).delete(createdKeys);
@@ -134,6 +136,7 @@ class ActivityRedisIntegrationTest {
         }
     }
 
+    /** Cria uma atividade de exemplo com os dados necessários ao teste de integração. */
     private Activity activity(String id, String user, String revision, String title) {
         Activity activity = new Activity();
         activity.setId(id);

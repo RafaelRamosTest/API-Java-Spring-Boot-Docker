@@ -34,14 +34,17 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.any;
 
+/** Testa as configurações de tópicos, consumidores e tratamento de erros Kafka sem broker real. */
 class KafkaSettingsTest {
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withInitializer(context -> context.getBeanFactory().setConversionService(
                     ApplicationConversionService.getSharedInstance()))
             .withUserConfiguration(KafkaSettings.class, KafkaTopicConfig.class, ListenerTestConfig.class);
 
+    /** Verifica padrões compartilhados pelas configurações e pelos listeners. */
     @Test
     void defaultsAreSharedByTopicsAndListeners() {
+        // Sobe um contexto isolado e compara os padrões com os grupos registrados nos listeners.
         contextRunner.run(context -> {
             assertThat(context).hasNotFailed();
             KafkaSettings settings = context.getBean(KafkaSettings.class);
@@ -61,8 +64,10 @@ class KafkaSettingsTest {
         });
     }
 
+    /** Verifica que propriedades personalizadas chegam aos tópicos e contêineres dos listeners. */
     @Test
     void customValuesReachTopicsAndActualListenerContainers() {
+        // Injeta propriedades personalizadas, incluindo tópicos, tentativas e timeouts.
         contextRunner.withPropertyValues(
                 "app.kafka.topics.activities=custom-activities",
                 "app.kafka.topics.logs=custom-logs",
@@ -80,6 +85,7 @@ class KafkaSettingsTest {
             assertThat(settings.maxRetries()).isZero();
             assertThat(settings.sendTimeout()).isEqualTo(Duration.ofSeconds(2));
             assertThat(settings.dltSendTimeout()).isEqualTo(Duration.ofSeconds(3));
+            // Os beans de tópicos e contêineres devem refletir os mesmos valores.
             assertThat(context.getBeansOfType(NewTopic.class).values())
                     .extracting(NewTopic::name)
                     .containsExactlyInAnyOrder("custom-activities", "custom-logs",
@@ -95,8 +101,10 @@ class KafkaSettingsTest {
         });
     }
 
+    /** Verifica que propriedades Kafka inválidas impedem a inicialização do contexto. */
     @Test
     void invalidConfigurationFailsAtStartup() {
+        // Cada propriedade inválida é aplicada isoladamente para verificar falha antecipada.
         String[] invalidProperties = {
                 "app.kafka.topics.activities=",
                 "app.kafka.topics.logs=not valid",
@@ -126,8 +134,10 @@ class KafkaSettingsTest {
         }
     }
 
+    /** Verifica o mapeamento de variáveis de ambiente para configurações e listeners. */
     @Test
     void springEnvironmentVariablesConfigureNames() {
+        // SystemEnvironmentPropertySource reproduz a conversão de nomes de variáveis do Spring.
         contextRunner.withInitializer(context -> context.getEnvironment().getPropertySources().addFirst(
                 new SystemEnvironmentPropertySource("testEnv", Map.of(
                         "APP_KAFKA_TOPICS_ACTIVITIES", "env-activities",
@@ -155,8 +165,10 @@ class KafkaSettingsTest {
                 });
     }
 
+    /** Verifica com Mockito o envio à DLT configurada na partição original. */
     @Test
     void recovererPublishesToConfiguredTopicDltOnOriginalPartition() {
+        // O envio simulado conclui imediatamente, permitindo capturar os registros de DLT.
         KafkaSettings settings = new KafkaSettings("custom-activities", "custom-logs", "group-a", "group-b",
                 4, 1, 0, 0, Duration.ofSeconds(1), Duration.ofSeconds(1));
         KafkaTemplate<String, String> template = mock(KafkaTemplate.class);
@@ -167,6 +179,7 @@ class KafkaSettingsTest {
             ConsumerRecord<String, String> record = new ConsumerRecord<>(settings.topic(topic), 2, 0, "key", "value");
             assertThat(handler.handleOne(new IllegalStateException("failed"), record, null, null)).isTrue();
         }
+        // Confere o sufixo do tópico e a preservação da partição original.
         ArgumentCaptor<ProducerRecord<String, String>> records = ArgumentCaptor.forClass(ProducerRecord.class);
         verify(template, org.mockito.Mockito.times(2)).send(records.capture());
         assertThat(records.getAllValues()).extracting(ProducerRecord::topic)
@@ -174,8 +187,10 @@ class KafkaSettingsTest {
         assertThat(records.getAllValues()).allSatisfy(record -> assertThat(record.partition()).isEqualTo(2));
     }
 
+    /** Verifica que o recuperador respeita o número de tentativas antes de enviar à DLT. */
     @Test
     void recovererHonorsConfiguredRetryCount() {
+        // Com duas tentativas configuradas, somente a terceira falha deve publicar na DLT.
         KafkaSettings settings = new KafkaSettings("custom-activities", "custom-logs", "group-a", "group-b",
                 1, 1, 0, 2, Duration.ofSeconds(1), Duration.ofSeconds(1));
         KafkaTemplate<String, String> template = mock(KafkaTemplate.class);
@@ -189,23 +204,29 @@ class KafkaSettingsTest {
         verify(template).send(any(ProducerRecord.class));
     }
 
+    /** Extrai o grupo configurado para cada tópico registrado nos listeners. */
     private static Map<String, String> listenerGroups(KafkaListenerEndpointRegistry registry) {
+        // Transforma os contêineres registrados em um mapa tópico-grupo para comparação.
         return registry.getListenerContainers().stream()
                 .collect(Collectors.toMap(container -> container.getContainerProperties().getTopics()[0],
                         container -> container.getContainerProperties().getGroupId()));
     }
 
+    /** Fornece beans de teste para registrar listeners sem iniciar consumidores reais. */
     @Configuration(proxyBeanMethods = false)
     @EnableKafka
     static class ListenerTestConfig {
+        /** Cria o consumidor com persistência e mapeador simulados. */
         @Bean
         ActivityConsumer activityConsumer() {
             return new ActivityConsumer(new ObjectMapper(), mock(ActivityKafkaPersistenceService.class),
                     mock(ActivityMapper.class));
         }
 
+        /** Cria a fábrica de listeners sem inicialização automática e com consumidor simulado. */
         @Bean
         ConcurrentKafkaListenerContainerFactory<Object, Object> kafkaListenerContainerFactory() {
+            // Desliga o início automático para registrar listeners sem conectar a um broker.
             ConcurrentKafkaListenerContainerFactory<Object, Object> factory =
                     new ConcurrentKafkaListenerContainerFactory<>();
             factory.setConsumerFactory(mock(ConsumerFactory.class));
