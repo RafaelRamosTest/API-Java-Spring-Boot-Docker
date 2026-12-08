@@ -55,6 +55,8 @@ class ActivityFailureIntegrationTest {
     private final ActivityProducer producer = mock(ActivityProducer.class);
     private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
     private final RestTemplate restTemplate = new RestTemplate();
+    private final io.github.resilience4j.circuitbreaker.CircuitBreaker circuit =
+            io.github.resilience4j.circuitbreaker.CircuitBreaker.ofDefaults("test");
     private final ActivityService service = new ActivityService(Mappers.getMapper(ActivityMapper.class),
             new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32])), audit, events,
             repository,
@@ -62,7 +64,8 @@ class ActivityFailureIntegrationTest {
                 throw new org.springframework.dao.DataAccessResourceFailureException("Redis unavailable");
             }), mapper, repository,
                     new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32]))),
-            new ExternalActivityClient(restTemplate, "https://fakerestapi.azurewebsites.net/api/v1/Activities"));
+            new ExternalActivityClient(restTemplate, "https://fakerestapi.azurewebsites.net/api/v1/Activities",
+                    circuit));
     private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new ActivityController(service))
             .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
             .setControllerAdvice(new GlobalExceptionHandler(producer, mapper))
@@ -152,6 +155,19 @@ class ActivityFailureIntegrationTest {
                 .andExpect(content().string(not(containsString("secret upstream body"))));
         server.verify();
         verify(producer, times(1)).publishActivity(eq(KafkaConfigEnum.LOGS), anyString());
+    }
+
+    /** Circuito aberto responde 503 e não acessa a API externa. */
+    @Test
+    void openCircuitReturns503WithoutCallingExternalApi() throws Exception {
+        MockRestServiceServer server = MockRestServiceServer.createServer(restTemplate);
+        circuit.transitionToOpenState();
+        mvc.perform(get("/activities"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.status").value(503));
+        server.verify();
+        verify(producer, times(1)).publishActivity(eq(KafkaConfigEnum.LOGS), anyString());
+        verifyNoInteractions(audit);
     }
 
     /** Verifica que uma resposta externa excessiva retorna 503 e gera auditoria. */

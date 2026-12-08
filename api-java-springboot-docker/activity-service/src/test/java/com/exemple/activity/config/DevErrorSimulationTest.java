@@ -33,7 +33,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /** Testa a simulação de erros HTTP com MockMvc e serviços simulados pelo Mockito. */
 @WebMvcTest(controllers = {ActivityController.class, AuthController.class},
-        properties = {"AUTH0_DOMAIN=auth.example.com", "app.mock-error.enabled=true"})
+        properties = {"AUTH0_DOMAIN=auth.example.com", "AUTH0_AUDIENCE=activity-api", "app.mock-error.enabled=true"})
 @Import({SecurityConfig.class, SecurityErrorHandler.class, CorrelationFilter.class, DevErrorSimulationConfig.class})
 @ActiveProfiles("docker")
 class DevErrorSimulationTest {

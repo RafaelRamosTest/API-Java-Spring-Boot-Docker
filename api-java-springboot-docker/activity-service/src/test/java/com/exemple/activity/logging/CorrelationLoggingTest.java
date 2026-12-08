@@ -119,7 +119,35 @@ class CorrelationLoggingTest {
             assertTrue(formatted.contains("method=GET"));
             assertTrue(formatted.contains("route=\"GET /activities/{id}\""));
             assertTrue(formatted.contains("httpStatus=\"200\""));
+            assertTrue(formatted.matches("(?s).*durationMs=\"\\d+\".*"));
             assertFalse(formatted.contains("private-id"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    /** Verifica que falhas propagadas também registram duração sem expor a mensagem da exceção. */
+    @Test
+    void filterFailureLogsDurationAndRestoresContext() {
+        Logger logger = (Logger) LoggerFactory.getLogger(CorrelationFilter.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        MDC.put("previous", "value");
+        try {
+            MockHttpServletRequest request = new MockHttpServletRequest("GET", "/activities/private-id");
+            request.addHeader(CorrelationContext.HEADER, ID);
+            assertThrows(IllegalStateException.class, () -> new CorrelationFilter().doFilter(
+                    request, new MockHttpServletResponse(),
+                    (req, res) -> { throw new IllegalStateException("private-error"); }));
+            ILoggingEvent event = appender.list.get(0);
+            assertTrue(event.getKeyValuePairs().stream().anyMatch(pair -> pair.key.equals("durationMs")
+                    && pair.value instanceof Long && (Long) pair.value >= 0));
+            assertFalse(event.getFormattedMessage().contains("private-error"));
+            assertNull(event.getThrowableProxy());
+            assertEquals("value", MDC.get("previous"));
+            assertNull(MDC.get(CorrelationContext.MDC_KEY));
         } finally {
             logger.detachAppender(appender);
             appender.stop();

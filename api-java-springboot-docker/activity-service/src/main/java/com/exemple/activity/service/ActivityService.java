@@ -38,7 +38,7 @@ public class ActivityService {
     // --- FLUXO DO GET ---
     /** Consulta a fonte externa diretamente e publica auditoria da leitura. */
     public List<ActivityResponseExternal> listAllActivitiesExternal(String userId, String route) {
-        // A cada requisição, busca os dados atuais na API externa, sem consultar o Redis.
+        // Consulta a API externa sem Redis; o circuito pode impedir chamadas durante falhas.
         List<ActivityResponseExternal> activities = externalActivityClient.listActivities();
 
         // Registra quem consultou, a rota e a quantidade retornada, sem incluir os dados das atividades.

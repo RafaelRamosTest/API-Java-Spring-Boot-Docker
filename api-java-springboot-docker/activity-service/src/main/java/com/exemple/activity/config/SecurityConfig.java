@@ -1,8 +1,10 @@
 package com.exemple.activity.config;
 
 import com.exemple.activity.exception.SecurityErrorHandler;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.ObjectPostProcessor;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -10,6 +12,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtDecoders;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 
 /** Configura a autenticação JWT e as regras de acesso HTTP e por método do Spring Security. */
@@ -17,9 +20,10 @@ import org.springframework.security.oauth2.server.resource.web.authentication.Be
 @EnableMethodSecurity // Ativa as anotações de segurança em métodos.
 public class SecurityConfig {
 
-    /** Libera token e documentação, protege as demais rotas e configura o tratamento de erros. */
+    /** Libera token, documentação e saúde; exige permissão específica para métricas. */
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http, SecurityErrorHandler securityErrors) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, SecurityErrorHandler securityErrors,
+                                                   @Value("${auth0.audience}") String audience) throws Exception {
         http
                 // 1. Desabilita a proteção CSRF para esta API.
                 .csrf(csrf -> csrf.disable())
@@ -28,6 +32,16 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/auth/token").permitAll() // Libera totalmente esta rota
                         .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
+                        .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
+                        .requestMatchers("/actuator/metrics", "/actuator/metrics/**").access((authentication, context) -> {
+                            var principal = authentication.get();
+                            return new AuthorizationDecision(!audience.isBlank()
+                                    && principal instanceof JwtAuthenticationToken jwt && jwt.isAuthenticated()
+                                    && jwt.getToken().getAudience() != null
+                                    && jwt.getToken().getAudience().contains(audience)
+                                    && jwt.getAuthorities().stream()
+                                            .anyMatch(authority -> authority.getAuthority().equals("SCOPE_monitoring")));
+                        })
                         .anyRequest().authenticated()              // Protege todo o resto
                 )
 

@@ -47,7 +47,8 @@ public class ActivityController {
      * @param request requisição usada para identificar a rota de auditoria
      * @return atividades no formato externo
      */
-    @Operation(summary = "Consultar atividades externas", description = "Consulta diretamente a API externa.")
+    @Operation(summary = "Consultar atividades externas",
+            description = "Consulta a API externa sem cache, sujeita ao Circuit Breaker.")
     @GetMapping
     public List<ActivityResponseExternal> getActivities(
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt,

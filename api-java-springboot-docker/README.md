@@ -10,6 +10,7 @@ poliglota utilizando MongoDB local corporativo/físico fora do ecossistema de co
 
 * **Java 17** & **Spring Boot 3.x**
 * **Spring Security 6** (Autenticação Stateless baseada em JWT do Auth0)
+* **Spring Boot Actuator** (saúde e métricas da aplicação)
 * **Apache Kafka** (Zookeeper + Kafka Broker para comunicação assíncrona)
 * **MongoDB** (Banco de dados NoSQL executado nativamente na máquina hospedeira)
 * **Jackson Datatype JSR310** (Serialização avançada de tipos temporais do Java 8)
@@ -19,7 +20,8 @@ poliglota utilizando MongoDB local corporativo/físico fora do ecossistema de co
 
 ## Configuração do Auth0
 
-Não mantenha credenciais reais em arquivos versionados. Para executar com Docker Compose, copie o modelo para `.env` na raiz do projeto e preencha as quatro variáveis com os dados do seu tenant:
+Não mantenha credenciais reais em arquivos versionados. Para executar com Docker Compose, copie o 
+modelo para `.env` na raiz do projeto e preencha as quatro variáveis com os dados do seu tenant:
 
 ```powershell
 Copy-Item .env.example .env
@@ -62,6 +64,24 @@ sem deixar consumidores antigos processarem novos eventos.
 
 ## 📐 Arquitetura e Fluxo de Dados
 
+### Monitoramento com Actuator
+
+O Actuator expõe apenas `health` e `metrics` na porta da aplicação (8082):
+
+* `GET /actuator/health` é público e retorna o estado geral, sem detalhes das dependências.
+  Uma dependência indisponível pode fazer a resposta retornar HTTP 503.
+* `GET /actuator/metrics` e `GET /actuator/metrics/{nome}` exigem um JWT válido com
+  `monitoring` no claim `scope` ou `scp` e a audiência configurada em `AUTH0_AUDIENCE`.
+  Um token sem essa permissão ou com outra audiência recebe HTTP 403.
+
+Exemplos de métricas são `jvm.memory.used` e `http.server.requests`; a última apresenta
+contagem e tempos agregados, normalmente em segundos, após receber requisições HTTP. Para
+consultá-las, configure o escopo `monitoring` na API do Auth0 e emita um token para o público
+da API contendo esse escopo. Use um cliente Auth0 separado para monitoramento e não conceda
+esse escopo ao cliente configurado para `/auth/token`, pois essa rota é pública. Configure
+também restrições de rede e TLS para o monitoramento.
+O endpoint Prometheus não está habilitado nesta configuração.
+
 ### Logs e correlação
 
 Os logs da aplicação usam níveis e campos estruturados no console. Cada requisição recebe um
@@ -97,6 +117,11 @@ anteriores aos controladores, como autenticação, não produzem esse evento de 
 Se a montagem, serialização ou publicação da auditoria falhar, o handler registra a falha e
 preserva a resposta original, mas o evento pode ser perdido.
 Clientes que dependiam das mensagens anteriores ou de códigos de falha externos devem se adaptar.
+
+O log de conclusão HTTP inclui `durationMs`, o tempo em milissegundos gasto no processamento
+pela cadeia do filtro, junto do status, método, rota normalizada e ID de correlação. Se uma
+exceção escapar da cadeia, a duração também é registrada no log de falha, sem presumir o status
+final. Os corpos de requisição e resposta não são incluídos nesse log.
 
 ### Simulação de erros no desenvolvimento
 
@@ -292,7 +317,7 @@ A URL consultada por `GET /activities` pode ser alterada com `ACTIVITY_EXTERNAL_
 (`app.external.activities.url`). O padrão é
 `https://fakerestapi.azurewebsites.net/api/v1/Activities`; a aplicação exige uma URL HTTP ou HTTPS
 válida na inicialização. No Docker Compose, a variável pode ser definida no `.env` ou no ambiente.
-Cada consulta acessa a API externa diretamente, sem usar o Redis.
+As consultas permitidas pelo Circuit Breaker acessam a API externa diretamente, sem usar o Redis.
 
 As chamadas HTTP à API externa e ao Auth0 usam `RestTemplate` com tempo limite de conexão e de
 leitura configuráveis, respectivamente, por `HTTP_CONNECT_TIMEOUT_MS` (padrão: `3000`) e
@@ -300,6 +325,27 @@ leitura configuráveis, respectivamente, por `HTTP_CONNECT_TIMEOUT_MS` (padrão:
 O timeout de leitura limita o tempo de espera por dados, não a duração total da operação.
 A resposta da API externa é limitada a 1 MiB (1.048.576 bytes) antes da conversão: se exceder
 esse limite, a API retorna HTTP 503.
+
+O Circuit Breaker com Resilience4j protege apenas a consulta à API externa de atividades, não o
+Auth0. Por padrão, considera as últimas 10 chamadas e, após pelo menos 5, abre quando 50% ou mais
+falham. Enquanto aberto, retorna HTTP 503 sem chamar a API externa. Após 30 segundos, permite
+2 chamadas de teste; dependendo dos resultados, fecha ou abre novamente. Falhas de conexão,
+timeout, respostas HTTP 5xx, HTTP 429 e respostas inválidas contam como falhas. Outros erros
+HTTP 4xx continuam retornando 503 ao cliente, mas não entram no cálculo do circuito.
+
+Os parâmetros podem ser alterados no ambiente local ou no `.env` do Compose:
+
+| Variável | Padrão | Significado |
+|---|---|---|
+| `APP_EXTERNAL_CIRCUIT_BREAKER_SLIDING_WINDOW_SIZE` | `10` | Quantidade de chamadas consideradas |
+| `APP_EXTERNAL_CIRCUIT_BREAKER_MINIMUM_CALLS` | `5` | Mínimo de chamadas para calcular falhas |
+| `APP_EXTERNAL_CIRCUIT_BREAKER_FAILURE_RATE_THRESHOLD` | `50` | Percentual de falhas para abrir |
+| `APP_EXTERNAL_CIRCUIT_BREAKER_OPEN_WAIT` | `30s` | Tempo de espera antes das chamadas de teste |
+| `APP_EXTERNAL_CIRCUIT_BREAKER_HALF_OPEN_CALLS` | `2` | Chamadas permitidas na fase de teste |
+
+O circuito é independente por processo e não limita chamadas simultâneas já iniciadas. A
+transição para teste ocorre na próxima requisição após a espera; mudanças de estado são
+registradas nos logs. Nenhum dado antigo é retornado como alternativa.
 
 ### Docker Compose
 
@@ -333,6 +379,20 @@ token é enviado nas requisições como Bearer; o Spring Security continua respo
 Antes de usar em produção, restrinja o acesso à documentação ou desative-a conforme a política
 do ambiente (`springdoc.api-docs.enabled=false` e `springdoc.swagger-ui.enabled=false`).
 
+### Contrato HTTP de atividades
+
+`ActivityApiContractTest` verifica exemplos fixos de requisições e respostas da API de atividades,
+incluindo autenticação, paginação, criação, atualização e erros. Os testes usam MockMvc com a
+segurança e o tratamento HTTP da aplicação; serviço e decodificador JWT são simulados, sem
+depender de Auth0, Kafka, MongoDB, Redis ou API externa. Para executar na raiz do projeto:
+
+```powershell
+mvn -pl activity-service "-Dtest=ActivityApiContractTest" test
+```
+
+É uma verificação do contrato pelo provedor, não um contrato negociado com consumidores nem um
+teste das integrações externas. Ao alterar o formato público, revise os exemplos junto aos clientes.
+
 ### Cache das consultas
 
 Os GETs de atividades internas usam Redis com validade de 24 horas e chaves isoladas por usuário.
@@ -350,7 +410,7 @@ gravar uma página nela. Uma leitura concorrente confere a revisão
 novamente e tenta novamente se o MongoDB mudou; após cinco mudanças durante a mesma consulta, a API
 responde 503 em vez de retornar um estado não confirmado. Cadastro não remove chaves de atividades existentes.
 
-O GET externo consulta a API externa em cada requisição. Chaves externas criadas por versões
+O GET externo consulta a API externa quando o Circuit Breaker permite. Chaves externas criadas por versões
 anteriores deixam de ser usadas e expiram naturalmente em até 24 horas.
 As consultas internas leem as revisões no MongoDB primário a cada consulta, inclusive
 quando o Redis está indisponível; se a revisão não puder ser verificada, a consulta falha em vez de

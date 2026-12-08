@@ -8,6 +8,8 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.client.DefaultResponseErrorHandler;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.http.client.ClientHttpResponse;
 
 import java.io.IOException;
@@ -36,6 +38,12 @@ public class Auth0Config {
             /** Informa o status recebido sem incluir o corpo da resposta na exceção. */
             @Override
             public void handleError(ClientHttpResponse response) throws IOException {
+                if (response.getStatusCode().is4xxClientError()) {
+                    throw new HttpClientErrorException(response.getStatusCode());
+                }
+                if (response.getStatusCode().is5xxServerError()) {
+                    throw new HttpServerErrorException(response.getStatusCode());
+                }
                 throw new RestClientException("API externa retornou HTTP " + response.getStatusCode().value());
             }
         });

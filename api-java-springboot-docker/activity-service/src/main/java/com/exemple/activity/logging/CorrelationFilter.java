@@ -16,6 +16,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import java.io.IOException;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /** Adiciona correlação e contexto HTTP ao MDC durante o processamento de cada requisição. */
 @Component
@@ -31,6 +32,8 @@ public class CorrelationFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         // Guarda o contexto anterior da thread para evitar vazamento entre requisições.
         Map<String, String> previous = MDC.getCopyOfContextMap();
+        // O relógio monotônico mede duração sem depender de alterações no horário do sistema.
+        long startNanos = System.nanoTime();
         boolean completed = false;
         try {
             // Valida ou cria a correlação e a devolve no cabeçalho da resposta.
@@ -43,10 +46,12 @@ public class CorrelationFilter extends OncePerRequestFilter {
         } finally {
             // Após a cadeia, a rota resolvida pelo MVC e o resultado já podem ser registrados.
             MDC.put("httpRoute", AuditRoute.fromRequest(request));
+            long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
             if (completed) {
-                log.atInfo().addKeyValue("httpStatus", response.getStatus()).log("HTTP request completed");
+                log.atInfo().addKeyValue("httpStatus", response.getStatus())
+                        .addKeyValue("durationMs", durationMs).log("HTTP request completed");
             } else {
-                log.atError().log("HTTP request failed before completion");
+                log.atError().addKeyValue("durationMs", durationMs).log("HTTP request failed before completion");
             }
             // Restaura o MDC mesmo se outro filtro ou o processamento lançar uma exceção.
             if (previous == null) {

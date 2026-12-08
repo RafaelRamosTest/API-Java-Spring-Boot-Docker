@@ -393,7 +393,8 @@ class ActivityCacheTest {
         RestTemplate rest = new RestTemplate();
         ActivityService service = new ActivityService(Mappers.getMapper(ActivityMapper.class), cipher, audit,
                 mock(ActivityEventPublisher.class), repository, cache,
-                new ExternalActivityClient(rest, "https://fakerestapi.azurewebsites.net/api/v1/Activities"));
+                new ExternalActivityClient(rest, "https://fakerestapi.azurewebsites.net/api/v1/Activities",
+                        io.github.resilience4j.circuitbreaker.CircuitBreaker.ofDefaults("test")));
         MockRestServiceServer server = MockRestServiceServer.createServer(rest);
         server.expect(requestTo("https://fakerestapi.azurewebsites.net/api/v1/Activities"))
                 .andRespond(withSuccess("[{\"id\":\"1\",\"title\":\"private\",\"completed\":true}]",

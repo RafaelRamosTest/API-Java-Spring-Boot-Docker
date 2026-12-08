@@ -70,30 +70,41 @@ Esta análise cobre as classes Java do serviço e as configurações diretamente
 ## Boas práticas observadas
 
 - Há separação básica de responsabilidades entre controllers, serviços, repositórios, DTOs e modelos.
-- A aplicação usa injeção de dependência do Spring e, em vários pontos, construtores para receber dependências.
+- A aplicação usa injeção de dependência do Spring e, em vários pontos, construtores para receber 
+- dependências.
 - Os DTOs de entrada e saída evitam expor diretamente as entidades MongoDB pela API.
 - O `ActivityMapper` centraliza conversões e usa MapStruct para reduzir código repetitivo.
 - Os DTOs usam validação Jakarta, embora seja necessário ativá-la nos endpoints com `@Valid`.
 - Os tópicos Kafka são referenciados por uma enumeração em parte da implementação.
 
 
-### 8. Estrutura e manutenção
+## MELHORIAS
 
+O projeto já tem uma boa base para aprendizado: autenticação, Kafka, cache, Circuit Breaker, logs, 
+Actuator e testes. Eu evoluiria nesta ordem:
+1.
+Segurança: validar a audiência do JWT também nas rotas de atividades. Hoje a verificação explícita de 
+audiência está nas métricas. Também vale avaliar o acesso público a /auth/token e aplicar rate limiting.
+2.
+Testes de integração: usar Testcontainers para exercitar MongoDB, Redis e Kafka reais em ambiente 
+isolado, incluindo persistência, falhas e reprocessamento.
+3.
+CI com GitHub Actions: executar build e testes automaticamente a cada push e pull request.
+4.
+Observabilidade: integrar Prometheus e Grafana ao Actuator para visualizar tempo de resposta, erros, 
+memória e estado das dependências.
+5.
+Operações assíncronas: tornar fácil acompanhar se uma criação ou atualização foi concluída ou falhou 
+após a publicação no Kafka.
+6.
+Resiliência: avaliar retry limitado para a consulta à API externa e idempotência para evitar efeitos 
+duplicados no processamento de eventos.
+7.
+Funcionalidades: implementar exclusão de atividades, incluindo seus efeitos no Kafka, na auditoria e 
+na invalidação do cache.
+Para continuar aprendendo com impacto prático, começaria pela validação da audiência do JWT e depois 
+faria a automação dos testes no GitHub Actions.
 
-
-Revise comentários antigos, comentários que repetem o nome das anotações e blocos de código comentados, 
-removendo-os quando não tiverem valor histórico ou operacional.
-
-## Roteiro sugerido de evolução
-
-1. Remover credenciais do código/configuração versionada e rotacioná-las; revisar a exposição do endpoint de token.
-2. Padronizar o tipo de ID e corrigir as consultas do MongoDB.
-3. Aplicar `@Valid`, corrigir mensagens e completar as regras de validação.
-4. Garantir isolamento dos dados por usuário em consultas e atualizações.
-5. Operar e monitorar as DLTs; definir processo operacional de inspeção e reprocessamento seguro.
-6. Consolidar tratamento de exceções e logging estruturado; limitar e proteger dados de auditoria.
-7. Corrigir e consolidar configurações por ambiente, tópicos Kafka e dependências.
-8. Adicionar testes para serviços, mapeadores, validação, autorização e consumidores Kafka.
 
 ## Testes
 

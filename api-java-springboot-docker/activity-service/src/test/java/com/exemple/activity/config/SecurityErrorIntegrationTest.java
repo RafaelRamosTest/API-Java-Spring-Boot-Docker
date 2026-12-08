@@ -27,7 +27,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /** Testa respostas de autenticação e autorização usando MockMvc e decodificador JWT simulado. */
 @WebMvcTest(controllers = SecurityErrorIntegrationTest.RestrictedController.class,
-        properties = "AUTH0_DOMAIN=auth.example.com")
+        properties = {"AUTH0_DOMAIN=auth.example.com", "AUTH0_AUDIENCE=activity-api"})
 @Import({SecurityConfig.class, SecurityErrorHandler.class, CorrelationFilter.class,
         SecurityErrorIntegrationTest.RestrictedController.class})
 class SecurityErrorIntegrationTest {

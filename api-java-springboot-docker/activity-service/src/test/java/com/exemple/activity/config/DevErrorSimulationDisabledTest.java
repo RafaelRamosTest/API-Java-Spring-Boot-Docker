@@ -28,7 +28,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /** Testa a desativação da simulação de erros no contexto Spring e nas requisições MockMvc. */
 @WebMvcTest(controllers = ActivityController.class,
-        properties = {"AUTH0_DOMAIN=auth.example.com", "app.mock-error.enabled=false"})
+        properties = {"AUTH0_DOMAIN=auth.example.com", "AUTH0_AUDIENCE=activity-api", "app.mock-error.enabled=false"})
 @Import({SecurityConfig.class, SecurityErrorHandler.class, DevErrorSimulationConfig.class})
 @ActiveProfiles("docker")
 class DevErrorSimulationDisabledTest {

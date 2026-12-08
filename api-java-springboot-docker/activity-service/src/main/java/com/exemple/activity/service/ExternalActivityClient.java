@@ -2,6 +2,8 @@ package com.exemple.activity.service;
 
 import com.exemple.activity.dto.ActivityResponseExternal;
 import com.exemple.activity.exception.DependencyUnavailableException;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpMethod;
@@ -27,11 +29,14 @@ public class ExternalActivityClient {
     private static final int MAX_RESPONSE_BYTES = 1024 * 1024;
     private final RestTemplate restTemplate;
     private final URI url;
+    private final CircuitBreaker circuitBreaker;
 
     /** Recebe o cliente HTTP configurado e valida a URL externa na inicialização. */
     public ExternalActivityClient(@Qualifier("externalActivitiesRestTemplate") RestTemplate restTemplate,
-                                  @Value("${app.external.activities.url}") String url) {
+                                  @Value("${app.external.activities.url}") String url,
+                                  @Qualifier("externalActivityCircuitBreaker") CircuitBreaker circuitBreaker) {
         this.restTemplate = restTemplate;
+        this.circuitBreaker = circuitBreaker;
         // Converte a configuração uma vez; uma URL inválida impede a inicialização do componente.
         try {
             this.url = URI.create(url);
@@ -50,26 +55,33 @@ public class ExternalActivityClient {
 
     /** Busca e converte as atividades externas, retornando lista vazia quando não há corpo. */
     public List<ActivityResponseExternal> listActivities() {
-        ActivityResponseExternal[] body;
         try {
-            // Reutiliza os conversores do RestTemplate, mas limita o corpo antes da desserialização.
-            var extractor = new HttpMessageConverterExtractor<>(ActivityResponseExternal[].class,
-                    restTemplate.getMessageConverters());
-            body = restTemplate.execute(url, HttpMethod.GET,
-                    restTemplate.acceptHeaderRequestCallback(ActivityResponseExternal[].class), response -> {
-                byte[] bytes;
-                try (InputStream input = response.getBody()) {
-                    // Lê um byte além do limite para detectar respostas grandes sem carregar todo o corpo.
-                    bytes = input.readNBytes(MAX_RESPONSE_BYTES + 1);
-                    if (bytes.length > MAX_RESPONSE_BYTES) {
-                        throw new DependencyUnavailableException("Resposta da API externa excede o limite de 1 MB", null);
-                    }
-                }
-                return extractor.extractData(new BoundedResponse(response, bytes));
-            });
+            // O circuito decide se a chamada pode ser executada e contabiliza o resultado.
+            return circuitBreaker.executeSupplier(this::fetchActivities);
+        } catch (CallNotPermittedException e) {
+            throw new DependencyUnavailableException("Circuito da API externa aberto", e);
         } catch (RestClientException e) {
             throw new DependencyUnavailableException("Falha ao consultar API externa", e);
         }
+    }
+
+    /** Faz a chamada HTTP e aplica o limite de tamanho antes da conversão. */
+    private List<ActivityResponseExternal> fetchActivities() {
+        // Reutiliza os conversores do RestTemplate, mas limita o corpo antes da desserialização.
+        var extractor = new HttpMessageConverterExtractor<>(ActivityResponseExternal[].class,
+                restTemplate.getMessageConverters());
+        ActivityResponseExternal[] body = restTemplate.execute(url, HttpMethod.GET,
+                restTemplate.acceptHeaderRequestCallback(ActivityResponseExternal[].class), response -> {
+                    byte[] bytes;
+                    try (InputStream input = response.getBody()) {
+                        // Lê um byte além do limite para detectar respostas grandes sem carregar todo o corpo.
+                        bytes = input.readNBytes(MAX_RESPONSE_BYTES + 1);
+                        if (bytes.length > MAX_RESPONSE_BYTES) {
+                            throw new DependencyUnavailableException("Resposta da API externa excede o limite de 1 MB", null);
+                        }
+                    }
+                    return extractor.extractData(new BoundedResponse(response, bytes));
+                });
         // Uma resposta sem corpo é representada como lista vazia para os chamadores.
         return body != null ? Arrays.asList(body) : Collections.emptyList();
     }
