@@ -14,8 +14,11 @@ import com.exemple.activity.logging.CorrelationContext;
 import com.exemple.activity.logging.CorrelationFilter;
 import com.exemple.activity.producer.ActivityProducer;
 import com.exemple.activity.service.ActivityService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -50,6 +53,7 @@ class ActivityApiContractTest {
     private static final String AUTHORIZATION = "Bearer contract-token";
 
     @Autowired private MockMvc mvc;
+    @Autowired private ObjectMapper mapper;
     @MockBean private JwtDecoder decoder;
     @MockBean private ActivityService service;
     @MockBean private ActivityProducer producer;
@@ -158,6 +162,54 @@ class ActivityApiContractTest {
                         .header("Authorization", AUTHORIZATION).header(CorrelationContext.HEADER, CORRELATION_ID))
                 .andExpect(status().isBadRequest());
         assertError(invalidPage, 400, "Requisição inválida", "Não foi possível processar a requisição.");
+        verifyNoInteractions(service);
+    }
+
+    /** Aceita os limites e letras acentuadas nas duas operações. */
+    @ParameterizedTest
+    @ValueSource(strings = {"abcde", "123456789012345", "Ação 123", "𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀"})
+    void validTitlesAreAcceptedForCreateAndUpdate(String title) throws Exception {
+        when(service.createActivity(any(), eq("user-1"), anyString()))
+                .thenReturn(new ActivityCreateRequest("42", title, false));
+        String body = mapper.writeValueAsString(new ActivityCreateRequest(null, title, false));
+
+        mvc.perform(post("/activities/create").header("Authorization", AUTHORIZATION)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk());
+        mvc.perform(put("/activities/update/42").header("Authorization", AUTHORIZATION)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk());
+        verify(service).createActivity(any(), eq("user-1"), anyString());
+        verify(service).updateActivity(eq("42"), any(), eq("user-1"), anyString());
+    }
+
+    /** Rejeita títulos fora dos limites ou contendo caracteres não permitidos. */
+    @ParameterizedTest
+    @ValueSource(strings = {"abcd", "1234567890123456", "Título!", "ação-1", "abc_d", "abc\ndef", "abc\tdef", "     "})
+    void invalidTitlesAreRejectedForCreateAndUpdate(String title) throws Exception {
+        String body = mapper.writeValueAsString(new ActivityCreateRequest(null, title, false));
+
+        mvc.perform(post("/activities/create").header("Authorization", AUTHORIZATION)
+                        .header(CorrelationContext.HEADER, CORRELATION_ID)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("Erro de validação"));
+        mvc.perform(put("/activities/update/42").header("Authorization", AUTHORIZATION)
+                        .header(CorrelationContext.HEADER, CORRELATION_ID)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("Erro de validação"));
+        verifyNoInteractions(service);
+    }
+
+    /** O título continua obrigatório em ambas as operações. */
+    @Test
+    void missingTitleIsRejectedForCreateAndUpdate() throws Exception {
+        String body = "{\"completed\":false}";
+        mvc.perform(post("/activities/create").header("Authorization", AUTHORIZATION)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest());
+        mvc.perform(put("/activities/update/42").header("Authorization", AUTHORIZATION)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest());
         verifyNoInteractions(service);
     }
 

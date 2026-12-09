@@ -54,6 +54,13 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 "A atividade solicitada não foi encontrada.");
     }
 
+    /** Retorna conflito sem revelar informações da atividade existente. */
+    @ExceptionHandler(DuplicateActivityTitleException.class)
+    public ResponseEntity<Object> handleDuplicateTitle(DuplicateActivityTitleException ex, HttpServletRequest request) {
+        return respond(ex, request, HttpStatus.CONFLICT, "Título já existente",
+                "Já existe uma atividade com este título.");
+    }
+
     /** Converte um cabeçalho de simulação inválido em resposta HTTP 400. */
     @ExceptionHandler(InvalidMockErrorException.class)
     public ResponseEntity<Object> handleInvalidMockError(InvalidMockErrorException ex, HttpServletRequest request) {

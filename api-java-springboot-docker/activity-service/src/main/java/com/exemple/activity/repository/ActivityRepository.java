@@ -16,6 +16,14 @@ import java.util.Optional;
  */
 @Repository
 public interface ActivityRepository extends MongoRepository<Activity, String> {
+    /** Busca o primeiro lote de títulos persistidos, incluindo documentos legados. */
+    @Query(value = "{}", fields = "{ '_id': 1, 'userId': 1, 'title': 1, 'encryptedTitle': 1 }")
+    List<Activity> findTitleCandidates(Pageable pageable);
+
+    /** Continua a busca de títulos após o último ID do lote anterior. */
+    @Query(value = "{ '_id': { '$gt': ?0 } }", fields = "{ '_id': 1, 'userId': 1, 'title': 1, 'encryptedTitle': 1 }")
+    List<Activity> findTitleCandidatesAfter(String id, Pageable pageable);
+
     /**
      * Busca as atividades de um usuário com paginação e ordenação informadas.
      * @param userId identificador do proprietário

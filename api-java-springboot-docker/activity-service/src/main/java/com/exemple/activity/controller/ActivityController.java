@@ -12,6 +12,7 @@ import com.exemple.activity.service.ActivityService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.servlet.http.HttpServletRequest;
@@ -113,6 +114,7 @@ public class ActivityController {
      */
     @Operation(summary = "Criar atividade",
             description = "Confirma a publicação no Kafka; a persistência ocorre de forma assíncrona.")
+    @ApiResponse(responseCode = "409", description = "Título já existente em uma atividade persistida")
     @PostMapping("/create")
     public ActivityOperationResponse createActivity(
             @Valid @RequestBody ActivityCreateRequest activity,
@@ -140,6 +142,7 @@ public class ActivityController {
      */
     @Operation(summary = "Atualizar atividade",
             description = "Confirma a publicação no Kafka; a persistência ocorre de forma assíncrona.")
+    @ApiResponse(responseCode = "409", description = "Título já existente em uma atividade persistida")
     @PutMapping("/update/{id}")
     public ActivityOperationResponse updateActivity(
             @PathVariable String id,

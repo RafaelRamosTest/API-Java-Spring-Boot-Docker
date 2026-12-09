@@ -38,7 +38,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("docker")
 class DevErrorSimulationTest {
     private static final String ID = "e34662d3-52b0-4c0a-b534-52355426fa90";
-    private static final String BODY = "{\"title\":\"Atividade exemplo\",\"completed\":false}";
+    private static final String BODY = "{\"title\":\"Atividade\",\"completed\":false}";
     @Autowired private MockMvc mvc;
     @MockBean private JwtDecoder decoder;
     @MockBean private ActivityService service;
@@ -112,7 +112,7 @@ class DevErrorSimulationTest {
     void withoutHeaderNormalCreateRuns() throws Exception {
         // O mock confirma que o controlador delega a criação quando não há simulação.
         when(service.createActivity(any(), eq("user-1"), anyString()))
-                .thenReturn(new ActivityCreateRequest("id-1", "Atividade exemplo", false));
+                .thenReturn(new ActivityCreateRequest("id-1", "Atividade", false));
         mvc.perform(post("/activities/create").header("Authorization", "Bearer valid")
                         .contentType(MediaType.APPLICATION_JSON).content(BODY))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.id").value("id-1"));

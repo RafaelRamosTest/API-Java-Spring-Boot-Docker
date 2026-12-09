@@ -148,7 +148,7 @@ Com um token válido em `$token`, por exemplo:
 ```powershell
 curl.exe -i -X POST "http://localhost:8082/activities/create" `
   -H "Authorization: Bearer $token" -H "Content-Type: application/json" `
-  -H "X-Mock-Error: 503" -d '{\"title\":\"Atividade exemplo\",\"completed\":false}'
+  -H "X-Mock-Error: 503" -d '{\"title\":\"Atividade\",\"completed\":false}'
 ```
 
 Para desativar novamente, remova a variável do ambiente e recrie o container:
@@ -193,6 +193,18 @@ não confirma que o consumidor já persistiu a alteração. A API só retorna es
 recebe confirmação do broker para o evento principal; falhas ou timeout nessa confirmação resultam
 em erro HTTP, sem afirmar que a operação foi aceita.
 O ID da atividade é sempre gerado pelo servidor no cadastro.
+
+Em criação e atualização, `title` é obrigatório e deve ter de 5 a 15 caracteres, contendo
+somente letras (inclusive acentuadas), números e espaços. Títulos inválidos retornam HTTP 400.
+Essa regra se aplica a novas requisições e não altera atividades já persistidas.
+
+Antes de criar ou atualizar, a API verifica títulos já persistidos no MongoDB de todos os usuários,
+sem distinguir maiúsculas de minúsculas e normalizando caracteres Unicode para NFC. Um conflito
+retorna HTTP 409, sem identificar o proprietário. Uma atualização pode manter o próprio título.
+A verificação não consulta a API externa e não impede duplicatas causadas por requisições
+simultâneas ou eventos Kafka ainda pendentes; tampouco corrige duplicatas antigas. Como os títulos
+são criptografados com nonce aleatório, a verificação percorre e descriptografa os títulos
+persistidos em lotes, o que pode se tornar lento conforme a base cresce.
 
 Para verificar o resultado, consulte `GET /activities/{id}` com o mesmo JWT e o `id` retornado.
 O endpoint retorna a atividade quando ela já foi persistida ou HTTP 404 enquanto ainda não estiver

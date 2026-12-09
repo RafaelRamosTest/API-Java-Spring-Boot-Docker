@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.mapstruct.factory.Mappers;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -105,6 +106,57 @@ class ActivityFailureIntegrationTest {
         assertEquals("private-id", payload.path("activityId").asText());
         assertEquals(404, payload.path("statusCode").asInt());
         verifyNoInteractions(audit);
+    }
+
+    /** Conflito com atividade persistida retorna 409 sem revelar o título ou proprietário existente. */
+    @Test
+    void duplicateTitleReturnsConflictBeforePublishing() throws Exception {
+        com.exemple.activity.model.Activity existing = new com.exemple.activity.model.Activity();
+        existing.setId("existing-id");
+        existing.setUserId("another-user");
+        existing.setTitle("Exemplo");
+        when(repository.findTitleCandidates(any(Pageable.class))).thenReturn(java.util.List.of(existing));
+        mvc.perform(post("/activities/create").contentType(MediaType.APPLICATION_JSON)
+                        .header(CorrelationContext.HEADER, "e34662d3-52b0-4c0a-b534-52355426fa90")
+                        .content("{\"title\":\"EXEMPLO\",\"completed\":false}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.error").value("Título já existente"))
+                .andExpect(jsonPath("$.correlationId").value("e34662d3-52b0-4c0a-b534-52355426fa90"))
+                .andExpect(content().string(not(containsString("another-user"))))
+                .andExpect(content().string(not(containsString("existing-id"))));
+        verifyNoInteractions(events);
+    }
+
+    /** A mesma regra de conflito também se aplica à atualização de uma atividade do usuário. */
+    @Test
+    void updateDuplicateTitleReturnsConflictBeforePublishing() throws Exception {
+        com.exemple.activity.model.Activity own = new com.exemple.activity.model.Activity();
+        own.setId("own-id");
+        own.setUserId("user-1");
+        com.exemple.activity.model.Activity other = new com.exemple.activity.model.Activity();
+        other.setId("other-id");
+        other.setTitle("Exemplo");
+        when(repository.findByIdAndUserId("own-id", "user-1")).thenReturn(Optional.of(own));
+        when(repository.findTitleCandidates(any(Pageable.class))).thenReturn(java.util.List.of(own, other));
+        mvc.perform(put("/activities/update/own-id").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"EXEMPLO\",\"completed\":false}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.error").value("Título já existente"));
+        verifyNoInteractions(events);
+    }
+
+    /** Uma falha da consulta MongoDB retorna 503, sem publicar o evento de criação. */
+    @Test
+    void unavailableMongoPreventsCreate() throws Exception {
+        when(repository.findTitleCandidates(any(Pageable.class)))
+                .thenThrow(new DataAccessResourceFailureException("private database address"));
+        mvc.perform(post("/activities/create").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Exemplo\",\"completed\":false}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(content().string(not(containsString("private database address"))));
+        verifyNoInteractions(events);
     }
 
     /** Verifica 503 seguro e auditoria quando a conexão com o repositório falha. */

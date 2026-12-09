@@ -68,10 +68,10 @@ class DevErrorSimulationDisabledTest {
                 .header("alg", "RS256").subject("user-1").issuedAt(Instant.now())
                 .expiresAt(Instant.now().plusSeconds(60)).build());
         when(service.createActivity(any(), eq("user-1"), anyString()))
-                .thenReturn(new ActivityCreateRequest("id-1", "Atividade exemplo", false));
+                .thenReturn(new ActivityCreateRequest("id-1", "Atividade", false));
         mvc.perform(post("/activities/create").header("Authorization", "Bearer valid")
                         .header("X-Mock-Error", "500").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Atividade exemplo\",\"completed\":false}"))
+                        .content("{\"title\":\"Atividade\",\"completed\":false}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.id").value("id-1"));
         verify(service).createActivity(any(), eq("user-1"), anyString());
     }

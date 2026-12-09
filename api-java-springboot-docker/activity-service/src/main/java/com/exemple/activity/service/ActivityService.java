@@ -5,6 +5,7 @@ import com.exemple.activity.cache.ActivityCache;
 import com.exemple.activity.crypto.ActivityTitleCipher;
 import com.exemple.activity.dto.*;
 import com.exemple.activity.exception.DependencyUnavailableException;
+import com.exemple.activity.exception.DuplicateActivityTitleException;
 import com.exemple.activity.exception.ResourceNotFoundException;
 import com.exemple.activity.mapper.ActivityMapper;
 import com.exemple.activity.model.Activity;
@@ -17,7 +18,9 @@ import org.springframework.stereotype.Service;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.text.Normalizer;
 import java.util.List;
+import java.util.Objects;
 
 /** Orquestra consultas e solicitações de escrita de atividades, incluindo cache e auditoria. */
 @Service
@@ -26,6 +29,7 @@ public class ActivityService {
 
     private static final Logger logger = LoggerFactory.getLogger(ActivityService.class);
     private static final int PAGE_SIZE = 10;
+    private static final int TITLE_SCAN_BATCH_SIZE = 100;
     private final ActivityMapper activityMapper;
     private final ActivityTitleCipher titleCipher;
     private final AuditLogPublisher auditLogPublisher;
@@ -94,6 +98,7 @@ public class ActivityService {
     // --- FLUXO DO POST ---
     /** Gera um ID e publica a criação no Kafka; a persistência ocorre no consumidor. */
     public ActivityCreateRequest createActivity(ActivityCreateRequest activity, String userId, String route) {
+        ensureTitleAvailable(activity.title(), null);
         // Gera no servidor um novo ID TSID e preserva os demais dados da solicitação.
         activity = new ActivityCreateRequest(
                 String.valueOf(io.hypersistence.tsid.TSID.fast().toLong()),
@@ -124,6 +129,10 @@ public class ActivityService {
         activityRepository.findByIdAndUserId(id, userId)
                 .orElseThrow(ResourceNotFoundException::new);
 
+        if (request.getTitle() != null) {
+            ensureTitleAvailable(request.getTitle(), id);
+        }
+
         // Confirma a publicação no Kafka; a atualização no MongoDB ocorre no consumidor.
         activityEventPublisher.publishUpdate(userId, id, request);
 
@@ -131,6 +140,31 @@ public class ActivityService {
         publishAcceptedAudit(() -> auditLogPublisher.publishAcceptedLogUpdate(userId, route, id));
         logger.atInfo().addKeyValue("operation", "update").log("Activity event confirmed");
         return request;
+    }
+
+    /** Compara o título com os documentos persistidos, sem distinguir maiúsculas de minúsculas. */
+    private void ensureTitleAvailable(String title, String excludedId) {
+        String normalized = Normalizer.normalize(title, Normalizer.Form.NFC);
+        var page = PageRequest.of(0, TITLE_SCAN_BATCH_SIZE, Sort.by("id"));
+        List<Activity> candidates = activityRepository.findTitleCandidates(page);
+        while (!candidates.isEmpty()) {
+            for (Activity candidate : candidates) {
+                if (Objects.equals(candidate.getId(), excludedId)) {
+                    continue;
+                }
+                String existingTitle = candidate.getEncryptedTitle() != null
+                        ? titleCipher.decrypt(candidate.getEncryptedTitle(), candidate.getId(), candidate.getUserId())
+                        : candidate.getTitle();
+                if (existingTitle != null
+                        && Normalizer.normalize(existingTitle, Normalizer.Form.NFC).equalsIgnoreCase(normalized)) {
+                    throw new DuplicateActivityTitleException();
+                }
+            }
+            if (candidates.size() < TITLE_SCAN_BATCH_SIZE) {
+                break;
+            }
+            candidates = activityRepository.findTitleCandidatesAfter(candidates.get(candidates.size() - 1).getId(), page);
+        }
     }
 
     /** Tenta publicar a auditoria sem desfazer um evento de atividade já confirmado. */
