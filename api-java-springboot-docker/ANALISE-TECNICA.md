@@ -82,9 +82,7 @@ Esta análise cobre as classes Java do serviço e as configurações diretamente
 
 O projeto já tem uma boa base para aprendizado: autenticação, Kafka, cache, Circuit Breaker, logs, 
 Actuator e testes. Eu evoluiria nesta ordem:
-1.
-Segurança: validar a audiência do JWT também nas rotas de atividades. Hoje a verificação explícita de 
-audiência está nas métricas. Também vale avaliar o acesso público a /auth/token e aplicar rate limiting.
+
 2.
 Testes de integração: usar Testcontainers para exercitar MongoDB, Redis e Kafka reais em ambiente 
 isolado, incluindo persistência, falhas e reprocessamento.

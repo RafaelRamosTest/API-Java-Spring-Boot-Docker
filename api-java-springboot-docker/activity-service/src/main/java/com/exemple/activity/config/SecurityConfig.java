@@ -10,8 +10,6 @@ import org.springframework.security.config.annotation.ObjectPostProcessor;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.oauth2.jwt.JwtDecoder;
-import org.springframework.security.oauth2.jwt.JwtDecoders;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 
@@ -20,17 +18,26 @@ import org.springframework.security.oauth2.server.resource.web.authentication.Be
 @EnableMethodSecurity // Ativa as anotações de segurança em métodos.
 public class SecurityConfig {
 
-    /** Libera token, documentação e saúde; exige permissão específica para métricas. */
+    /** Libera documentação e saúde; token só existe em desenvolvimento local. */
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http, SecurityErrorHandler securityErrors,
-                                                   @Value("${auth0.audience}") String audience) throws Exception {
+                                                   @Value("${auth0.audience}") String audience,
+                                                   org.springframework.core.env.Environment environment) throws Exception {
+        if (audience.isBlank()) {
+            throw new IllegalArgumentException("AUTH0_AUDIENCE deve ser configurada");
+        }
+        String[] activeProfiles = environment.getActiveProfiles();
+        if (activeProfiles.length == 1 && "local".equals(activeProfiles[0])
+                && !"127.0.0.1".equals(environment.getProperty("server.address"))) {
+            throw new IllegalStateException("O perfil local exige server.address=127.0.0.1");
+        }
         http
                 // 1. Desabilita a proteção CSRF para esta API.
                 .csrf(csrf -> csrf.disable())
 
                 // 2. Configura as regras de autorização
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/auth/token").permitAll() // Libera totalmente esta rota
+                        .requestMatchers("/auth/token").permitAll() // O controller só é registrado no perfil local exclusivo.
                         .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers("/actuator/metrics", "/actuator/metrics/**").access((authentication, context) -> {

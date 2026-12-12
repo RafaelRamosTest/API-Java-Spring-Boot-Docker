@@ -31,6 +31,15 @@ Edite `.env` e preencha `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, `AUTH0_CLIENT_SECRET`
 
 Ao executar a aplicação diretamente pela IDE ou pelo Maven, o Spring Boot não carrega `.env` automaticamente. Configure as mesmas quatro variáveis no ambiente de execução da IDE ou no terminal antes de iniciar a aplicação. Não compartilhe nem versione o `.env`.
 
+Os JWTs das rotas protegidas devem ter a audiência `AUTH0_AUDIENCE`, além do emissor e
+validade esperados. Um token de outra audiência é rejeitado com HTTP 401.
+`POST /auth/token` só existe quando `local` é o único perfil ativo; o perfil não é ativado
+automaticamente. Para desenvolvimento pela IDE ou Maven, defina explicitamente
+`SPRING_PROFILES_ACTIVE=local`. Nesse perfil, a aplicação escuta por padrão somente em
+`127.0.0.1`. Não exponha essa rota ou o processo local em redes compartilhadas: ela entrega
+um token das credenciais da aplicação, não de uma pessoa. Fora desse perfil, os clientes
+precisam obter seus próprios tokens do Auth0 usando o fluxo apropriado.
+
 Se credenciais reais já foram versionadas ou compartilhadas, revogue-as e gere novas no Auth0. Removê-las dos arquivos atuais não apaga versões anteriores do histórico Git.
 
 ### Proteção dos títulos
@@ -72,7 +81,7 @@ O Actuator expõe apenas `health` e `metrics` na porta da aplicação (8082):
   Uma dependência indisponível pode fazer a resposta retornar HTTP 503.
 * `GET /actuator/metrics` e `GET /actuator/metrics/{nome}` exigem um JWT válido com
   `monitoring` no claim `scope` ou `scp` e a audiência configurada em `AUTH0_AUDIENCE`.
-  Um token sem essa permissão ou com outra audiência recebe HTTP 403.
+  Um token válido sem essa permissão recebe HTTP 403; audiência inválida retorna HTTP 401.
 
 Exemplos de métricas são `jvm.memory.used` e `http.server.requests`; a última apresenta
 contagem e tempos agregados, normalmente em segundos, após receber requisições HTTP. Para
@@ -128,7 +137,7 @@ final. Os corpos de requisição e resposta não são incluídos nesse log.
 Quando a configuração `app.mock-error.enabled=true` estiver ativada, independentemente do perfil,
 todos os endpoints dos controladores da aplicação aceitam o cabeçalho
 `X-Mock-Error: 500` ou `X-Mock-Error: 503` e retorna a resposta correspondente pelo mesmo
-tratamento global. As regras de autenticação permanecem: `/auth/token` é público e os endpoints
+tratamento global. As regras de autenticação permanecem: `/auth/token` só existe no perfil local e os endpoints
 de atividades exigem token válido. A simulação ocorre antes da validação do corpo e da execução
 do serviço, sem criar atividades nem solicitar tokens. O tratamento global ainda tenta
 publicar um evento de auditoria no Kafka, portanto use apenas ambiente de desenvolvimento isolado.
@@ -373,11 +382,29 @@ O Dockerfile copia o JAR gerado pelo Maven; é necessário executar `mvn clean p
 após alterações no código antes de reconstruir a imagem. O Compose usa o perfil `docker`, define
 `SERVER_PORT=8080`, `SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:29092` e
 `SPRING_DATA_MONGODB_URI=mongodb://host.docker.internal:27017/activity_db`. A API fica acessível
-na porta `8082` da máquina hospedeira. O MongoDB deve aceitar conexões provenientes do container.
+na porta `8082` da máquina hospedeira, apenas em `127.0.0.1`. O MongoDB deve aceitar conexões provenientes do container.
 O Compose também inicia o Redis e configura `SPRING_DATA_REDIS_HOST=redis` para o serviço.
 O Redis é destinado somente ao desenvolvimento local: não possui autenticação ou TLS, sua porta
 `6379` é publicada apenas em `127.0.0.1` e seus dados não são persistidos em volume. Outros
 containers na mesma rede Docker também podem acessá-lo; não use essa configuração em produção.
+
+### Limitação de requisições
+
+O Compose encaminha o tráfego HTTP pelo Nginx, sem publicar a porta HTTP do serviço diretamente.
+O gateway limita cada endereço de origem a 10 requisições por minuto em `/auth/token` e
+100 por minuto em `/activities` e suas subrotas. Os limites permitem rajadas e são repostos
+gradualmente; ao ultrapassá-los, o gateway retorna HTTP 429 com `Retry-After` indicativo,
+sem garantia de disponibilidade após a espera. No perfil
+`docker`, `/auth/token` permanece indisponível. Ao executar a aplicação diretamente pela IDE
+ou Maven, o gateway não é utilizado e seus limites não se aplicam.
+
+Esta configuração é para desenvolvimento local: os contadores não são compartilhados entre
+instâncias do gateway e outros containers da rede podem acessar o serviço diretamente. O
+endereço IP observado pode ser compartilhado ou alterado pelo Docker Desktop ou por proxies;
+o gateway ignora `X-Forwarded-For` enviado pelo cliente. Em produção, configure um gateway
+confiável, proteção de rede, TLS e uma estratégia de contadores compartilhados. O Compose
+também publica a porta de depuração `5005` apenas no localhost; desative a depuração
+quando não estiver em uso e não use essa configuração em produção.
 
 ### Documentação Swagger
 
@@ -385,7 +412,8 @@ Com a aplicação em execução, acesse `http://localhost:8082/swagger-ui/index.
 OpenAPI em JSON está disponível em `http://localhost:8082/v3/api-docs`. A documentação é pública,
 mas as rotas de atividades continuam exigindo autenticação.
 
-Para testar uma atividade, obtenha um token com `POST /auth/token`, clique em **Authorize** na
+Para testar uma atividade, obtenha um token do Auth0 (ou, apenas no perfil local,
+com `POST /auth/token`), clique em **Authorize** na
 interface e informe o valor do token JWT. Depois selecione o endpoint e use **Try it out**. O
 token é enviado nas requisições como Bearer; o Spring Security continua responsável por validá-lo.
 Antes de usar em produção, restrinja o acesso à documentação ou desative-a conforme a política
@@ -454,6 +482,7 @@ pelo processo local. Defina as variáveis do Auth0 e `ACTIVITY_ENCRYPTION_KEY` n
 o Spring Boot não carrega o arquivo `.env` automaticamente. Na raiz do projeto, execute:
 
 ```powershell
+$env:SPRING_PROFILES_ACTIVE = "local"
 mvn -pl activity-service spring-boot:run
 ```
 

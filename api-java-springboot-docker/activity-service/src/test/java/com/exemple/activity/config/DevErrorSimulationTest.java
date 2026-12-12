@@ -35,7 +35,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @WebMvcTest(controllers = {ActivityController.class, AuthController.class},
         properties = {"AUTH0_DOMAIN=auth.example.com", "AUTH0_AUDIENCE=activity-api", "app.mock-error.enabled=true"})
 @Import({SecurityConfig.class, SecurityErrorHandler.class, CorrelationFilter.class, DevErrorSimulationConfig.class})
-@ActiveProfiles("docker")
+@ActiveProfiles("local")
 class DevErrorSimulationTest {
     private static final String ID = "e34662d3-52b0-4c0a-b534-52355426fa90";
     private static final String BODY = "{\"title\":\"Atividade\",\"completed\":false}";

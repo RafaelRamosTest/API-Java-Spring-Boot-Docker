@@ -1,10 +1,12 @@
 package com.exemple.activity.config;
 
 import com.exemple.activity.controller.ActivityController;
+import com.exemple.activity.controller.AuthController;
 import com.exemple.activity.dto.ActivityCreateRequest;
 import com.exemple.activity.exception.SecurityErrorHandler;
 import com.exemple.activity.producer.ActivityProducer;
 import com.exemple.activity.service.ActivityService;
+import com.exemple.activity.service.Auth0ClientService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -27,7 +29,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /** Testa a desativação da simulação de erros no contexto Spring e nas requisições MockMvc. */
-@WebMvcTest(controllers = ActivityController.class,
+@WebMvcTest(controllers = {ActivityController.class, AuthController.class},
         properties = {"AUTH0_DOMAIN=auth.example.com", "AUTH0_AUDIENCE=activity-api", "app.mock-error.enabled=false"})
 @Import({SecurityConfig.class, SecurityErrorHandler.class, DevErrorSimulationConfig.class})
 @ActiveProfiles("docker")
@@ -36,6 +38,14 @@ class DevErrorSimulationDisabledTest {
     @MockBean private JwtDecoder decoder;
     @MockBean private ActivityService service;
     @MockBean private ActivityProducer producer;
+    @MockBean private Auth0ClientService authService;
+
+    /** O perfil docker não disponibiliza o endpoint que usa as credenciais da aplicação. */
+    @Test
+    void tokenEndpointIsNotAvailableOutsideLocal() throws Exception {
+        mvc.perform(post("/auth/token")).andExpect(status().isNotFound());
+        verifyNoInteractions(authService);
+    }
 
     /** Verifica que a configuração exige habilitação explícita. */
     @Test

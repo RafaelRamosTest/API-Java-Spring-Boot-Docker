@@ -3,6 +3,8 @@ package com.exemple.activity.controller;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import com.exemple.activity.service.Auth0ClientService;
+import com.exemple.activity.config.LocalOnlyCondition;
+import org.springframework.context.annotation.Conditional;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
@@ -11,6 +13,7 @@ import java.util.Map;
 /** Expõe o endpoint de obtenção de token, permitido pela configuração de segurança. */
 @RestController
 @RequestMapping("/auth")
+@Conditional(LocalOnlyCondition.class)
 @Tag(name = "Autenticação", description = "Obtenção de token de acesso")
 public class AuthController {
 
