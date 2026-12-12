@@ -86,8 +86,7 @@ Actuator e testes. Eu evoluiria nesta ordem:
 2.
 Testes de integração: usar Testcontainers para exercitar MongoDB, Redis e Kafka reais em ambiente 
 isolado, incluindo persistência, falhas e reprocessamento.
-3.
-CI com GitHub Actions: executar build e testes automaticamente a cada push e pull request.
+
 4.
 Observabilidade: integrar Prometheus e Grafana ao Actuator para visualizar tempo de resposta, erros, 
 memória e estado das dependências.
@@ -104,6 +103,3 @@ Para continuar aprendendo com impacto prático, começaria pela validação da a
 faria a automação dos testes no GitHub Actions.
 
 
-## Testes
-
-Não foram encontrados arquivos de teste Java no projeto. Recomenda-se começar por testes unitários de `ActivityService` e `ActivityMapper`, testes de validação dos DTOs e testes de integração para persistência e consumo/publicação Kafka.

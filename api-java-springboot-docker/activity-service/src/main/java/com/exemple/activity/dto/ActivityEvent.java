@@ -25,6 +25,7 @@ public class ActivityEvent {
 
     private EventType eventType; // CREATE, UPDATE, DELETE, READ
     private String id;          // Útil para rastreio direto e fundamental no DELETE
+    private String operationId;
     private String userId;      // Quem realizou a ação
     private Object payload;     // Dados associados ao evento
 }

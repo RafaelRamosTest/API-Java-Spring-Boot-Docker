@@ -30,4 +30,10 @@ public class Activity {
     private Instant timestamp;
     private Instant timestampUpdate;
     private String cacheRevision;
+    /**
+     * Marcadores de deduplicação não expiram: crescem a cada operação e podem atingir
+     * o limite de 16 MiB por documento MongoDB. Removê-los sem coordenação permite
+     * reaplicar eventos antigos; requer estratégia operacional de retenção segura.
+     */
+    private java.util.List<String> appliedOperationIds;
 }

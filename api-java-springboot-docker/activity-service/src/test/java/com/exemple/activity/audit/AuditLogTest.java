@@ -85,7 +85,7 @@ class AuditLogTest {
         // O JSON legado contém campos privados que não devem chegar à persistência.
         ActivityKafkaPersistenceService persistence = mock(ActivityKafkaPersistenceService.class);
         ActivityMapper activityMapper = Mappers.getMapper(ActivityMapper.class);
-        ActivityConsumer consumer = new ActivityConsumer(mapper, persistence, activityMapper);
+        ActivityConsumer consumer = new ActivityConsumer(mapper, persistence, activityMapper, mock(com.exemple.activity.service.OperationTrackingService.class));
         String message = """
                 {"eventType":"READ","id":"log-1","userId":"user","payload":{
                   "id":"log-1","activityId":"activity-1","route":"GET /activities/activity-1",
@@ -138,18 +138,18 @@ class AuditLogTest {
                             throw new org.springframework.dao.DataAccessResourceFailureException("Redis unavailable");
                         }), mapper, repository,
                         new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32]))),
-                mock(com.exemple.activity.service.ExternalActivityClient.class));
+                mock(com.exemple.activity.service.ExternalActivityClient.class), mock(com.exemple.activity.service.OperationTrackingService.class));
 
         // Compara as respostas com os identificadores enviados à auditoria em cada operação.
         assertEquals("private title", service.getActivityById("activity-1", "user",
                 "GET /activities/{id}").getTitle());
         verify(publisher).publishSuccess("user", "GET /activities/{id}", 1, "activity-1");
 
-        ActivityCreateRequest created = service.createActivity(
+        com.exemple.activity.dto.ActivityOperationResponse created = service.createActivity(
                 new ActivityCreateRequest(null, "private title", true), "user", "POST /activities/create");
         verify(publisher).publishAcceptedLogCreate("user", "POST /activities/create", created.id());
         ActivityUpdateRequest update = new ActivityUpdateRequest("private title", false);
-        assertSame(update, service.updateActivity("activity-1", update, "user", "PUT /activities/update/{id}"));
+        assertEquals("activity-1", service.updateActivity("activity-1", update, "user", "PUT /activities/update/{id}").id());
         verify(publisher).publishAcceptedLogUpdate("user", "PUT /activities/update/{id}", "activity-1");
     }
 

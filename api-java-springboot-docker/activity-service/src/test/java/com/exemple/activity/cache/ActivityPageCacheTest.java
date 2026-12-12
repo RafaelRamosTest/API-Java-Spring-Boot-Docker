@@ -177,7 +177,7 @@ class ActivityPageCacheTest {
             return documents.subList((int) page.getOffset(), Math.min((int) page.getOffset() + 10, documents.size()));
         });
         ActivityService service = new ActivityService(Mappers.getMapper(ActivityMapper.class), cipher, audit,
-                mock(ActivityEventPublisher.class), repository, cache, mock(ExternalActivityClient.class));
+                mock(ActivityEventPublisher.class), repository, cache, mock(ExternalActivityClient.class), mock(com.exemple.activity.service.OperationTrackingService.class));
         // A segunda chamada usa cache, mas ambas devem gerar auditoria.
         ActivityListResponse response = service.listAllActivitiesInternal("alice", "GET /activities/all", 2);
         assertEquals(1, response.totalActivities());

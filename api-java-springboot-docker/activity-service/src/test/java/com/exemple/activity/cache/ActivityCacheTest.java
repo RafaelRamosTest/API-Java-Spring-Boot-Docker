@@ -49,6 +49,7 @@ class ActivityCacheTest {
     @SuppressWarnings("unchecked")
     private final ValueOperations<String, String> values = mock(ValueOperations.class);
     private final ActivityRepository repository = mock(ActivityRepository.class);
+    private final org.springframework.data.mongodb.core.MongoTemplate mongo = mock(org.springframework.data.mongodb.core.MongoTemplate.class);
     private final ActivityTitleCipher cipher = new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32]));
     private final ObjectMapper json = new ObjectMapper().registerModule(new JavaTimeModule());
     private final Map<String, String> stored = new ConcurrentHashMap<>();
@@ -61,6 +62,7 @@ class ActivityCacheTest {
     @BeforeEach
     void setup() {
         // Reinicia o armazenamento simulado e prepara uma atividade com revisão conhecida.
+        when(mongo.updateFirst(any(), any(), eq(Activity.class))).thenReturn(com.mongodb.client.result.UpdateResult.acknowledged(1, 1L, null));
         stored.clear();
         documents.clear();
         aliceActivity = activity("a", "alice", "rev-a", "private title");
@@ -166,8 +168,8 @@ class ActivityCacheTest {
         verify(redis).delete(oldItemKey);
         verify(redis).delete(oldListKey);
         verify(redis, times(3)).delete(anyString());
-        var persistenceThenCleanup = inOrder(repository, redis);
-        persistenceThenCleanup.verify(repository).save(aliceActivity);
+        var persistenceThenCleanup = inOrder(repository, mongo, redis);
+        persistenceThenCleanup.verify(mongo).updateFirst(any(), any(), eq(Activity.class));
         persistenceThenCleanup.verify(redis).delete(oldItemKey);
         persistenceThenCleanup.verify(redis).delete(oldListKey);
 
@@ -286,7 +288,7 @@ class ActivityCacheTest {
     void failedMongoWriteKeepsOldList() {
         // Se a gravação falha, a lista existente não deve ser invalidada.
         cache.internal("alice", "all", "", () -> List.of(aliceActivity));
-        when(repository.save(any(Activity.class))).thenThrow(new DataAccessResourceFailureException("mongo offline"));
+        when(mongo.updateFirst(any(), any(), eq(Activity.class))).thenThrow(new DataAccessResourceFailureException("mongo offline"));
         assertThrows(DataAccessResourceFailureException.class, () ->
                 persistence().updateActivityKafka(updateEvent("a", "alice"),
                         new ActivityWritePayload("new title", null, true)));
@@ -305,7 +307,7 @@ class ActivityCacheTest {
         persistence().updateActivityKafka(updateEvent("a", "alice"),
                 new ActivityWritePayload("updated", null, true));
         verify(repository).insert(created);
-        verify(repository).save(aliceActivity);
+        verify(mongo).updateFirst(any(), any(), eq(Activity.class));
         verify(redis, times(1)).delete(anyString());
     }
 
@@ -394,7 +396,7 @@ class ActivityCacheTest {
         ActivityService service = new ActivityService(Mappers.getMapper(ActivityMapper.class), cipher, audit,
                 mock(ActivityEventPublisher.class), repository, cache,
                 new ExternalActivityClient(rest, "https://fakerestapi.azurewebsites.net/api/v1/Activities",
-                        io.github.resilience4j.circuitbreaker.CircuitBreaker.ofDefaults("test")));
+                        io.github.resilience4j.circuitbreaker.CircuitBreaker.ofDefaults("test")), mock(com.exemple.activity.service.OperationTrackingService.class));
         MockRestServiceServer server = MockRestServiceServer.createServer(rest);
         server.expect(requestTo("https://fakerestapi.azurewebsites.net/api/v1/Activities"))
                 .andRespond(withSuccess("[{\"id\":\"1\",\"title\":\"private\",\"completed\":true}]",
@@ -413,7 +415,7 @@ class ActivityCacheTest {
     /** Monta o serviço de persistência com as dependências do teste. */
     private ActivityKafkaPersistenceService persistence() {
         return new ActivityKafkaPersistenceService(Mappers.getMapper(ActivityMapper.class), cipher,
-                repository, mock(ActivityLogRepository.class), cache);
+                repository, mock(ActivityLogRepository.class), cache, mongo);
     }
 
     /** Localiza a chave armazenada para o item com o ID informado. */

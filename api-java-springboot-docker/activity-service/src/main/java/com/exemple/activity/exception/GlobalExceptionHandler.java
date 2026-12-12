@@ -72,6 +72,15 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler({DependencyUnavailableException.class, DataAccessResourceFailureException.class,
             TransientDataAccessResourceException.class})
     public ResponseEntity<Object> handleUnavailable(Exception ex, HttpServletRequest request) {
+        if (ex instanceof KafkaConfirmationException confirmation) {
+            log.atWarn().addKeyValue("operationId", confirmation.getOperationId())
+                    .log("Kafka confirmation uncertain; operation requires monitoring");
+            recordFailure(ex, request, HttpStatus.SERVICE_UNAVAILABLE.value());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(ApiError.withOperation(503,
+                    "Serviço indisponível",
+                    "Não foi possível concluir a operação porque um serviço está indisponível.",
+                    confirmation.getOperationId()));
+        }
         return respond(ex, request, HttpStatus.SERVICE_UNAVAILABLE, "Serviço indisponível",
                 "Não foi possível concluir a operação porque um serviço está indisponível.");
     }

@@ -22,11 +22,12 @@ public class ActivityEventPublisher {
     }
 
     /** Publica um evento de criação com o título vinculado ao ID e ao usuário. */
-    public void publishCreate(String userId, ActivityCreateRequest request) {
+    public void publishCreate(String userId, ActivityCreateRequest request, String operationId) {
 
         // Cifra o título antes de montar o payload, vinculando-o ao ID da atividade e ao usuário.
         ActivityEvent domainEvent = ActivityEvent.builder()
                 .id(request.id())
+                .operationId(operationId)
                 .eventType(ActivityEvent.EventType.CREATE)
                 .userId(userId)
                 .payload(new ActivityWritePayload(null,
@@ -38,10 +39,11 @@ public class ActivityEventPublisher {
     }
 
     /** Publica um evento de atualização com o título protegido quando informado. */
-    public void publishUpdate(String userId, String activityId, ActivityUpdateRequest request) {
+    public void publishUpdate(String userId, String activityId, ActivityUpdateRequest request, String operationId) {
         // Um título informado é protegido antes de entrar no Kafka; null permanece null.
         ActivityEvent domainEvent = ActivityEvent.builder()
                 .id(activityId)
+                .operationId(operationId)
                 .eventType(ActivityEvent.EventType.UPDATE)
                 .userId(userId)
                 .payload(new ActivityWritePayload(null,

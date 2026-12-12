@@ -197,11 +197,35 @@ Ainda é necessário definir e aplicar a retenção de auditoria nesses armazena
 ### Escritas assíncronas e consulta do resultado
 
 `POST /activities/create` e `PUT /activities/update/{id}` mantêm HTTP 200 e retornam um JSON com
-`id` e `message`. As mensagens indicam que o processamento está em andamento; a resposta inicial
+`id`, `message` e `operationId`. As mensagens indicam que o processamento está em andamento; a resposta inicial
 não confirma que o consumidor já persistiu a alteração. A API só retorna essa resposta depois que
 recebe confirmação do broker para o evento principal; falhas ou timeout nessa confirmação resultam
-em erro HTTP, sem afirmar que a operação foi aceita.
+em erro HTTP, sem afirmar que a operação foi aceita. Se o Kafka não confirmar o envio, a resposta
+503 inclui `operationId`: o resultado pode ser incerto mesmo quando o cliente recebe erro.
 O ID da atividade é sempre gerado pelo servidor no cadastro.
+
+Consulte `GET /operations/{operationId}` com um token do mesmo proprietário. Operações de outro
+usuário ou inexistentes retornam 404. Cada alteração tem
+um identificador próprio, mesmo quando várias alterações usam o mesmo ID de atividade. A resposta
+inclui a atividade, o tipo da operação, datas e um dos estados:
+
+* `PENDING`: operação registrada; ainda não há confirmação de conclusão. Esse estado é normal
+  enquanto a operação está em processamento e exige investigação se permanecer por tempo excessivo.
+* `UNCERTAIN`: uma falha impede afirmar se a operação foi aplicada.
+* `PROCESSING_FAILED`: tentativas de processamento esgotadas e envio à DLT confirmado.
+  Isso não garante ausência de efeitos no MongoDB. Um reprocessamento pode resultar em `COMPLETED`.
+* `COMPLETED`: o consumidor confirmou a aplicação no MongoDB.
+
+O status e a atividade são gravados separadamente, sem transação ou outbox; falhas podem deixar
+uma operação pendente ou incerta mesmo depois da publicação ou da gravação. Para reconciliação,
+um operador deve verificar logs, tópico de atividades, offsets, DLT e o marcador `operationId`
+em `activities.appliedOperationIds`. A presença do marcador comprova que aquela escrita foi
+aplicada; sua ausência, por si só, não prova que não será aplicada. Não reenvie eventos
+automaticamente ou ajuste o estado sem confirmar o processamento e coordenar os consumidores.
+Os registros de operação e marcadores não têm expiração automática. Os marcadores crescem a cada
+alteração e podem atingir o limite de 16 MiB por documento do MongoDB; removê-los sem coordenar a
+retenção e o replay pode permitir reaplicar eventos antigos. A solução requer planejamento antes
+de uso em produção com muitas atualizações.
 
 Em criação e atualização, `title` é obrigatório e deve ter de 5 a 15 caracteres, contendo
 somente letras (inclusive acentuadas), números e espaços. Títulos inválidos retornam HTTP 400.
@@ -215,7 +239,7 @@ simultâneas ou eventos Kafka ainda pendentes; tampouco corrige duplicatas antig
 são criptografados com nonce aleatório, a verificação percorre e descriptografa os títulos
 persistidos em lotes, o que pode se tornar lento conforme a base cresce.
 
-Para verificar o resultado, consulte `GET /activities/{id}` com o mesmo JWT e o `id` retornado.
+Para consultar os dados da atividade, use `GET /activities/{id}` com o mesmo JWT e o `id` retornado.
 O endpoint retorna a atividade quando ela já foi persistida ou HTTP 404 enquanto ainda não estiver
 disponível. Na atualização, consulte o mesmo endpoint até que o registro apresente os valores enviados.
 O ID retornado no cadastro também deve ser usado no caminho do endpoint de atualização.
@@ -291,7 +315,8 @@ Exemplo de resposta do cadastro:
 ```json
 {
   "id": "atividade-id",
-  "message": "Cadastro em andamento. Em alguns instantes será concluído e poderá consultar"
+  "message": "Cadastro em andamento. Em alguns instantes será concluído e poderá consultar",
+  "operationId": "identificador-da-operacao"
 }
 ```
 
@@ -432,6 +457,17 @@ mvn -pl activity-service "-Dtest=ActivityApiContractTest" test
 
 É uma verificação do contrato pelo provedor, não um contrato negociado com consumidores nem um
 teste das integrações externas. Ao alterar o formato público, revise os exemplos junto aos clientes.
+
+### Integração contínua
+
+O GitHub Actions compila o projeto com Java 17 e executa os testes Maven a cada push e pull
+request. O workflow também executa testes HTTP isolados com dependências simuladas; o teste
+opcional que exige um Redis externo não é ativado na CI. A execução não exige credenciais reais
+do Auth0 nem serviços Docker. Para reproduzir na raiz do projeto:
+
+```powershell
+mvn --batch-mode --no-transfer-progress clean verify
+```
 
 ### Cache das consultas
 

@@ -31,7 +31,7 @@ class ActivityTitleUniquenessTest {
     private final ActivityTitleCipher cipher = new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32]));
     private final ActivityService service = new ActivityService(mock(ActivityMapper.class), cipher,
             mock(AuditLogPublisher.class), publisher, repository, mock(ActivityCache.class),
-            mock(ExternalActivityClient.class));
+            mock(ExternalActivityClient.class), mock(com.exemple.activity.service.OperationTrackingService.class));
 
     /** Um título criptografado de outro usuário impede o cadastro mesmo com outra capitalização. */
     @Test
@@ -83,7 +83,7 @@ class ActivityTitleUniquenessTest {
         when(repository.findTitleCandidates(any(Pageable.class))).thenReturn(List.of(own));
         ActivityUpdateRequest request = new ActivityUpdateRequest("EXEMPLO", true);
         service.updateActivity("own", request, "user", "PUT");
-        verify(publisher).publishUpdate("user", "own", request);
+        verify(publisher).publishUpdate(eq("user"), eq("own"), eq(request), isNull());
 
         reset(publisher);
         when(repository.findTitleCandidates(any(Pageable.class)))
@@ -119,9 +119,9 @@ class ActivityTitleUniquenessTest {
     void uniqueTitleIsPublished() {
         Activity existing = encrypted("old", "other", "Diferente");
         when(repository.findTitleCandidates(any(Pageable.class))).thenReturn(List.of(existing));
-        ActivityCreateRequest created = service.createActivity(
+        com.exemple.activity.dto.ActivityOperationResponse created = service.createActivity(
                 new ActivityCreateRequest(null, "Exemplo", false), "user", "POST");
-        verify(publisher).publishCreate("user", created);
+        verify(publisher).publishCreate(eq("user"), argThat(value -> value.id().equals(created.id())), isNull());
     }
     /** A checagem de proprietário ocorre antes da pesquisa global de títulos. */
     @Test

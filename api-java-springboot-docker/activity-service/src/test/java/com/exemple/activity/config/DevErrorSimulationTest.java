@@ -112,7 +112,7 @@ class DevErrorSimulationTest {
     void withoutHeaderNormalCreateRuns() throws Exception {
         // O mock confirma que o controlador delega a criação quando não há simulação.
         when(service.createActivity(any(), eq("user-1"), anyString()))
-                .thenReturn(new ActivityCreateRequest("id-1", "Atividade", false));
+                .thenReturn(new com.exemple.activity.dto.ActivityOperationResponse("id-1", "accepted", "op"));
         mvc.perform(post("/activities/create").header("Authorization", "Bearer valid")
                         .contentType(MediaType.APPLICATION_JSON).content(BODY))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.id").value("id-1"));

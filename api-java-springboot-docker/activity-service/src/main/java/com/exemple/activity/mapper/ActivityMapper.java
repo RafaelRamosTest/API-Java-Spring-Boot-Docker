@@ -40,6 +40,7 @@ public interface ActivityMapper {
     // Gera o timestamp da data/hora atual no momento da conversão para a última atualização do registro.
     @Mapping(target = "timestampUpdate", expression = "java(Instant.now())")
     @Mapping(target = "cacheRevision", ignore = true)
+    @Mapping(target = "appliedOperationIds", ignore = true)
     Activity activityEntity(ActivityEvent event, ActivityWritePayload dto);
 
     /**
@@ -90,6 +91,7 @@ public interface ActivityMapper {
     // Sobrescreve o campo 'timestampUpdate' com a data e hora exatas de quando a atualização parcial foi executada.
     @Mapping(target = "timestampUpdate", expression = "java(Instant.now())")
     @Mapping(target = "cacheRevision", ignore = true)
+    @Mapping(target = "appliedOperationIds", ignore = true)
     void updateEntityFromDto(ActivityEvent event, ActivityWritePayload dto, @MappingTarget Activity entity);
 
     /**

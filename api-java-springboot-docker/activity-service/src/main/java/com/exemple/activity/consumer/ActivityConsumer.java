@@ -8,6 +8,7 @@ import com.exemple.activity.mapper.ActivityMapper;
 import com.exemple.activity.model.Activity;
 import com.exemple.activity.model.ActivityLog;
 import com.exemple.activity.service.ActivityKafkaPersistenceService;
+import com.exemple.activity.service.OperationTrackingService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
@@ -24,6 +25,7 @@ public class ActivityConsumer {
     private final ObjectMapper mapper;
     private final ActivityKafkaPersistenceService activityKafkaPersistenceService;
     private final ActivityMapper activityMapper; // 👈 Injeta o Mapper
+    private final OperationTrackingService operationTrackingService;
 
     /** Consome criações e atualizações do tópico de atividades configurado no Spring Kafka. */
     @KafkaListener(
@@ -34,30 +36,45 @@ public class ActivityConsumer {
         // Valida o envelope antes de escolher como converter e persistir o payload.
         ActivityEvent event = readEvent(message);
 
-        switch (event.getEventType()) {
-            case CREATE -> {
-                // Na criação, monta a entidade e mantém o ID do evento para suportar reentregas.
-                ActivityWritePayload createDto = mapper.convertValue(
-                        requirePayload(event),
-                        ActivityWritePayload.class
+        operationTrackingService.verify(event);
+        try {
+            switch (event.getEventType()) {
+                case CREATE -> {
+                    // Na criação, monta a entidade e mantém o ID do evento para suportar reentregas.
+                    ActivityWritePayload createDto = mapper.convertValue(
+                            requirePayload(event),
+                            ActivityWritePayload.class
+                    );
+                    Activity activity = activityMapper.activityEntity(event, createDto);
+                    activity.setId(requireId(event));
+                    if (event.getOperationId() != null) {
+                        activity.setAppliedOperationIds(java.util.List.of(event.getOperationId()));
+                    }
+                    activityKafkaPersistenceService.saveActivityKafka(activity, createDto);
+                    logger.atInfo().addKeyValue("operation", "create").log("Activity event processed");
+                }
+                case UPDATE -> {
+                    // Na atualização, o serviço localiza a entidade existente pelo ID e proprietário.
+                    ActivityWritePayload updateDto = mapper.convertValue(
+                            requirePayload(event),
+                            ActivityWritePayload.class
+                    );
+                    activityKafkaPersistenceService.updateActivityKafka(event, updateDto);
+                    logger.atInfo().addKeyValue("operation", "update").log("Activity event processed");
+                }
+                default -> throw new IllegalArgumentException(
+                        "Tipo de evento não suportado no tópico de atividades: " + event.getEventType()
                 );
-                Activity activity = activityMapper.activityEntity(event, createDto);
-                activity.setId(requireId(event));
-                activityKafkaPersistenceService.saveActivityKafka(activity, createDto);
-                logger.atInfo().addKeyValue("operation", "create").log("Activity event processed");
             }
-            case UPDATE -> {
-                // Na atualização, o serviço localiza a entidade existente pelo ID e proprietário.
-                ActivityWritePayload updateDto = mapper.convertValue(
-                        requirePayload(event),
-                        ActivityWritePayload.class
-                );
-                activityKafkaPersistenceService.updateActivityKafka(event, updateDto);
-                logger.atInfo().addKeyValue("operation", "update").log("Activity event processed");
+            operationTrackingService.complete(event);
+            logger.atInfo().addKeyValue("operationId", event.getOperationId()).log("Activity operation processed");
+        } catch (RuntimeException e) {
+            try {
+                operationTrackingService.uncertain(event);
+            } catch (RuntimeException statusFailure) {
+                e.addSuppressed(statusFailure);
             }
-            default -> throw new IllegalArgumentException(
-                    "Tipo de evento não suportado no tópico de atividades: " + event.getEventType()
-            );
+            throw e;
         }
     }
 

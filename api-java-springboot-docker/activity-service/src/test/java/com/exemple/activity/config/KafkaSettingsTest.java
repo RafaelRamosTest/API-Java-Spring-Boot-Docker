@@ -174,7 +174,8 @@ class KafkaSettingsTest {
         KafkaTemplate<String, String> template = mock(KafkaTemplate.class);
         SendResult<String, String> result = mock(SendResult.class);
         when(template.send(any(ProducerRecord.class))).thenReturn(CompletableFuture.completedFuture(result));
-        DefaultErrorHandler handler = new KafkaListenerConfig().kafkaErrorHandler(template, settings);
+        DefaultErrorHandler handler = new KafkaListenerConfig().kafkaErrorHandler(template, settings,
+                mock(com.exemple.activity.service.OperationTrackingService.class), new ObjectMapper());
         for (KafkaConfigEnum topic : KafkaConfigEnum.values()) {
             ConsumerRecord<String, String> record = new ConsumerRecord<>(settings.topic(topic), 2, 0, "key", "value");
             assertThat(handler.handleOne(new IllegalStateException("failed"), record, null, null)).isTrue();
@@ -196,12 +197,98 @@ class KafkaSettingsTest {
         KafkaTemplate<String, String> template = mock(KafkaTemplate.class);
         when(template.send(any(ProducerRecord.class)))
                 .thenReturn(CompletableFuture.completedFuture(mock(SendResult.class)));
-        DefaultErrorHandler handler = new KafkaListenerConfig().kafkaErrorHandler(template, settings);
+        DefaultErrorHandler handler = new KafkaListenerConfig().kafkaErrorHandler(template, settings,
+                mock(com.exemple.activity.service.OperationTrackingService.class), new ObjectMapper());
         ConsumerRecord<String, String> record = new ConsumerRecord<>("custom-activities", 0, 0, "key", "value");
         assertThat(handler.handleOne(new IllegalStateException("failed"), record, null, null)).isFalse();
         assertThat(handler.handleOne(new IllegalStateException("failed"), record, null, null)).isFalse();
         assertThat(handler.handleOne(new IllegalStateException("failed"), record, null, null)).isTrue();
         verify(template).send(any(ProducerRecord.class));
+    }
+
+    @Test
+    void normallyFatalExceptionsAlsoExhaustConfiguredRetries() {
+        KafkaSettings settings = new KafkaSettings("custom-activities", "custom-logs", "group-a", "group-b",
+                1, 1, 0, 1, Duration.ofSeconds(1), Duration.ofSeconds(1));
+        KafkaTemplate<String, String> template = mock(KafkaTemplate.class);
+        when(template.send(any(ProducerRecord.class)))
+                .thenReturn(CompletableFuture.completedFuture(mock(SendResult.class)));
+        var tracking = mock(com.exemple.activity.service.OperationTrackingService.class);
+        var handler = new KafkaListenerConfig().kafkaErrorHandler(template, settings, tracking, new ObjectMapper());
+        var record = new ConsumerRecord<>("custom-activities", 0, 0, "key",
+                "{\"eventType\":\"UPDATE\",\"id\":\"a\",\"userId\":\"u\",\"operationId\":\"op\"}");
+        var failure = new org.springframework.messaging.converter.MessageConversionException("invalid");
+        assertThat(handler.handleOne(failure, record, null, null)).isFalse();
+        verify(template, org.mockito.Mockito.never()).send(any(ProducerRecord.class));
+        assertThat(handler.handleOne(failure, record, null, null)).isTrue();
+        verify(tracking).processingFailed(any());
+    }
+
+    @Test
+    void dltMustBeConfirmedBeforeMarkingProcessingFailed() {
+        KafkaSettings settings = new KafkaSettings("custom-activities", "custom-logs", "group-a", "group-b",
+                1, 1, 0, 0, Duration.ofSeconds(1), Duration.ofSeconds(1));
+        KafkaTemplate<String, String> template = mock(KafkaTemplate.class);
+        var tracking = mock(com.exemple.activity.service.OperationTrackingService.class);
+        var handler = new KafkaListenerConfig().kafkaErrorHandler(template, settings, tracking, new ObjectMapper());
+        var record = new ConsumerRecord<>("custom-activities", 0, 0, "key",
+                "{\"eventType\":\"UPDATE\",\"id\":\"a\",\"userId\":\"u\",\"operationId\":\"op\"}");
+        var failed = new CompletableFuture<SendResult<String, String>>();
+        failed.completeExceptionally(new IllegalStateException("DLT unavailable"));
+        when(template.send(any(ProducerRecord.class))).thenReturn(failed);
+        assertThat(handler.handleOne(new IllegalStateException("failed"), record, null, null)).isFalse();
+        org.mockito.Mockito.verifyNoInteractions(tracking);
+
+        when(template.send(any(ProducerRecord.class)))
+                .thenReturn(CompletableFuture.completedFuture(mock(SendResult.class)));
+        assertThat(handler.handleOne(new IllegalStateException("failed"), record, null, null)).isTrue();
+        var order = org.mockito.Mockito.inOrder(template, tracking);
+        order.verify(template, org.mockito.Mockito.times(2)).send(any(ProducerRecord.class));
+        order.verify(tracking).verify(any());
+        order.verify(tracking).processingFailed(any());
+    }
+
+    @Test
+    void processingFailureIsReportedOnlyAfterRetriesAndStatusWriteFailureIsNotAcknowledged() {
+        KafkaSettings settings = new KafkaSettings("custom-activities", "custom-logs", "group-a", "group-b",
+                1, 1, 0, 1, Duration.ofSeconds(1), Duration.ofSeconds(1));
+        KafkaTemplate<String, String> template = mock(KafkaTemplate.class);
+        when(template.send(any(ProducerRecord.class)))
+                .thenReturn(CompletableFuture.completedFuture(mock(SendResult.class)));
+        var tracking = mock(com.exemple.activity.service.OperationTrackingService.class);
+        org.mockito.Mockito.doThrow(new IllegalStateException("mongo unavailable"))
+                .when(tracking).processingFailed(any());
+        var handler = new KafkaListenerConfig().kafkaErrorHandler(template, settings, tracking, new ObjectMapper());
+        var record = new ConsumerRecord<>("custom-activities", 0, 0, "key",
+                "{\"eventType\":\"UPDATE\",\"id\":\"a\",\"userId\":\"u\",\"operationId\":\"op\"}");
+        assertThat(handler.handleOne(new IllegalStateException("failed"), record, null, null)).isFalse();
+        org.mockito.Mockito.verifyNoInteractions(tracking);
+        verify(template, org.mockito.Mockito.never()).send(any(ProducerRecord.class));
+        assertThat(handler.handleOne(new IllegalStateException("failed"), record, null, null)).isFalse();
+        verify(template).send(any(ProducerRecord.class));
+        verify(tracking).processingFailed(any());
+    }
+
+    @Test
+    void dltSendTimeoutDoesNotMarkProcessingFailed() {
+        KafkaSettings settings = new KafkaSettings("custom-activities", "custom-logs", "group-a", "group-b",
+                1, 1, 0, 0, Duration.ofSeconds(1), Duration.ofMillis(1));
+        KafkaTemplate<String, String> template = mock(KafkaTemplate.class);
+        var pending = new CompletableFuture<SendResult<String, String>>() {
+            @Override
+            public SendResult<String, String> get(long timeout, java.util.concurrent.TimeUnit unit)
+                    throws java.util.concurrent.TimeoutException {
+                throw new java.util.concurrent.TimeoutException("confirmation unknown");
+            }
+        };
+        when(template.send(any(ProducerRecord.class))).thenReturn(pending);
+        var tracking = mock(com.exemple.activity.service.OperationTrackingService.class);
+        var handler = new KafkaListenerConfig().kafkaErrorHandler(template, settings, tracking, new ObjectMapper());
+        var record = new ConsumerRecord<>("custom-activities", 0, 0, "key",
+                "{\"eventType\":\"UPDATE\",\"id\":\"a\",\"userId\":\"u\",\"operationId\":\"op\"}");
+        assertThat(handler.handleOne(new IllegalStateException("failed"), record, null, null)).isFalse();
+        pending.complete(mock(SendResult.class));
+        org.mockito.Mockito.verifyNoInteractions(tracking);
     }
 
     /** Extrai o grupo configurado para cada tópico registrado nos listeners. */
@@ -220,7 +307,7 @@ class KafkaSettingsTest {
         @Bean
         ActivityConsumer activityConsumer() {
             return new ActivityConsumer(new ObjectMapper(), mock(ActivityKafkaPersistenceService.class),
-                    mock(ActivityMapper.class));
+                    mock(ActivityMapper.class), mock(com.exemple.activity.service.OperationTrackingService.class));
         }
 
         /** Cria a fábrica de listeners sem inicialização automática e com consumidor simulado. */

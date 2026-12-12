@@ -113,7 +113,8 @@ public class ActivityController {
      * @return ID gerado e mensagem de operação em andamento
      */
     @Operation(summary = "Criar atividade",
-            description = "Confirma a publicação no Kafka; a persistência ocorre de forma assíncrona.")
+            description = "Confirma a publicação no Kafka; consulte operationId em /operations/{operationId}. " +
+                    "Em 503 de confirmação, o resultado é incerto e operationId permite consulta.")
     @ApiResponse(responseCode = "409", description = "Título já existente em uma atividade persistida")
     @PostMapping("/create")
     public ActivityOperationResponse createActivity(
@@ -124,12 +125,7 @@ public class ActivityController {
         String userId = jwt.getSubject(); // Captura o ID do usuário logado
         String route = AuditRoute.fromRequest(request);
         // Após a validação do corpo pelo Spring, o serviço publica a criação no Kafka.
-        ActivityCreateRequest createdActivity = activityService.createActivity(activity, userId, route);
-        // A resposta confirma a aceitação do evento, não a persistência assíncrona.
-        return new ActivityOperationResponse(
-                createdActivity.id(),
-                "Cadastro em andamento. Em alguns instantes será concluído e poderá consultar"
-        );
+        return activityService.createActivity(activity, userId, route);
     }
 
     /**
@@ -141,7 +137,8 @@ public class ActivityController {
      * @return ID e mensagem de operação em andamento
      */
     @Operation(summary = "Atualizar atividade",
-            description = "Confirma a publicação no Kafka; a persistência ocorre de forma assíncrona.")
+            description = "Confirma a publicação no Kafka; consulte operationId em /operations/{operationId}. " +
+                    "Em 503 de confirmação, o resultado é incerto e operationId permite consulta.")
     @ApiResponse(responseCode = "409", description = "Título já existente em uma atividade persistida")
     @PutMapping("/update/{id}")
     public ActivityOperationResponse updateActivity(
@@ -153,11 +150,6 @@ public class ActivityController {
         String userId = jwt.getSubject(); // Captura o ID do usuário logado
         String route = AuditRoute.fromRequest(request);
         // O serviço verifica o proprietário e publica o evento para processamento assíncrono.
-        activityService.updateActivity(id, activity, userId, route);
-        // A mensagem informa que a operação está em andamento.
-        return new ActivityOperationResponse(
-                id,
-                "Atualização em andamento. Em alguns instantes será concluído e poderá consultar"
-        );
+        return activityService.updateActivity(id, activity, userId, route);
     }
 }

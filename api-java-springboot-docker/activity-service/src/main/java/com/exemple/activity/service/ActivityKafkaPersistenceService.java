@@ -13,6 +13,11 @@ import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
+import java.time.Instant;
 
 import java.util.UUID;
 
@@ -27,6 +32,7 @@ public class ActivityKafkaPersistenceService {
     private final ActivityRepository activityRepository;
     private final ActivityLogRepository activityLogRepository;
     private final ActivityCache activityCache;
+    private final MongoTemplate mongoTemplate;
 
     /** Insere uma atividade com título cifrado, ignorando uma repetição do mesmo ID e usuário. */
     public void saveActivityKafka(Activity activity, ActivityWritePayload payload) {
@@ -39,7 +45,10 @@ public class ActivityKafkaPersistenceService {
         // Ignora uma criação já persistida para o mesmo usuário, mas rejeita colisão entre usuários.
         var existingActivity = activityRepository.findById(activity.getId());
         if (existingActivity.isPresent()) {
-            if (activity.getUserId().equals(existingActivity.get().getUserId())) {
+            if (activity.getUserId().equals(existingActivity.get().getUserId())
+                    && (activity.getAppliedOperationIds() == null
+                    || (existingActivity.get().getAppliedOperationIds() != null
+                    && existingActivity.get().getAppliedOperationIds().containsAll(activity.getAppliedOperationIds())))) {
                 return;
             }
             throw new IllegalStateException("O ID da atividade já pertence a outro usuário");
@@ -81,12 +90,17 @@ public class ActivityKafkaPersistenceService {
         Activity existingActivity = activityRepository.findByIdAndUserId(event.getId(), event.getUserId())
                 .orElseThrow(() -> new RuntimeException("Atividade não encontrada no MongoDB com ID: " + event.getId()));
 
+        if (event.getOperationId() != null) {
+            updateTracked(event, dto, existingActivity);
+            return;
+        }
         // Se o evento não trouxer título, migra para cifra um título legado ainda em texto claro.
         String encryptedTitle = encryptedTitle(dto, event.getId(), event.getUserId());
         if (encryptedTitle == null && existingActivity.getEncryptedTitle() == null
                 && existingActivity.getTitle() != null) {
             encryptedTitle = titleCipher.encrypt(existingActivity.getTitle(), event.getId(), event.getUserId());
         }
+
         // Guarda as revisões anteriores antes de aplicar os campos recebidos.
         String previousRevision = existingActivity.getCacheRevision();
         String previousListRevision = activityCache.listRevisionBeforeWrite(event.getUserId());
@@ -98,11 +112,53 @@ public class ActivityKafkaPersistenceService {
 
         // A nova revisão torna as entradas antigas inacessíveis; a invalidação também tenta removê-las.
         existingActivity.setCacheRevision(UUID.randomUUID().toString());
-        activityRepository.save(existingActivity);
+        Update legacyUpdate = new Update().set("timestampUpdate", existingActivity.getTimestampUpdate())
+                .set("eventType", existingActivity.getEventType())
+                .set("cacheRevision", existingActivity.getCacheRevision());
+        if (encryptedTitle != null) legacyUpdate.set("encryptedTitle", encryptedTitle).unset("title");
+        if (dto.completed() != null) legacyUpdate.set("completed", dto.completed());
+        Query legacyQuery = Query.query(Criteria.where("_id").is(event.getId()).and("userId").is(event.getUserId())
+                .and("cacheRevision").is(previousRevision));
+        if (mongoTemplate.updateFirst(legacyQuery, legacyUpdate, Activity.class).getMatchedCount() == 0) {
+            throw new IllegalStateException("Atividade alterada durante atualização legada");
+        }
         activityCache.invalidateActivity(event.getUserId(), event.getId(), previousRevision);
         activityCache.invalidateList(event.getUserId(), previousListRevision);
 
         logger.atInfo().addKeyValue("operation", "update").log("Activity persisted");
+    }
+
+    private void updateTracked(ActivityEvent event, ActivityWritePayload dto, Activity existing) {
+        if (existing.getAppliedOperationIds() != null
+                && existing.getAppliedOperationIds().contains(event.getOperationId())) return;
+        String title = encryptedTitle(dto, event.getId(), event.getUserId());
+        boolean migrateLegacyTitle = title == null && existing.getEncryptedTitle() == null
+                && existing.getTitle() != null;
+        if (migrateLegacyTitle) {
+            title = titleCipher.encrypt(existing.getTitle(), event.getId(), event.getUserId());
+        }
+        String previousListRevision = activityCache.listRevisionBeforeWrite(event.getUserId());
+        Update update = new Update().set("eventType", "UPDATE").set("timestampUpdate", Instant.now())
+                .set("cacheRevision", UUID.randomUUID().toString())
+                .addToSet("appliedOperationIds", event.getOperationId());
+        if (title != null) update.set("encryptedTitle", title).unset("title");
+        if (dto.completed() != null) update.set("completed", dto.completed());
+        Criteria criteria = Criteria.where("_id").is(event.getId()).and("userId").is(event.getUserId())
+                .and("appliedOperationIds").ne(event.getOperationId());
+        if (migrateLegacyTitle) criteria.and("cacheRevision").is(existing.getCacheRevision());
+        Query query = Query.query(criteria);
+        var result = mongoTemplate.updateFirst(query, update, Activity.class);
+        if (result.getMatchedCount() == 0) {
+            Activity current = activityRepository.findByIdAndUserId(event.getId(), event.getUserId())
+                    .orElseThrow(() -> new IllegalStateException("Atividade não encontrada"));
+            if (current.getAppliedOperationIds() == null
+                    || !current.getAppliedOperationIds().contains(event.getOperationId())) {
+                throw new IllegalStateException("Atualização não aplicada");
+            }
+            return;
+        }
+        activityCache.invalidateActivity(event.getUserId(), event.getId(), existing.getCacheRevision());
+        activityCache.invalidateList(event.getUserId(), previousListRevision);
     }
 
     /** Valida um título já cifrado ou cifra o texto recebido, vinculando-o à atividade e ao usuário. */

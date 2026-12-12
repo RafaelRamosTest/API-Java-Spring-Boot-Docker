@@ -66,7 +66,7 @@ class ActivityFailureIntegrationTest {
             }), mapper, repository,
                     new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32]))),
             new ExternalActivityClient(restTemplate, "https://fakerestapi.azurewebsites.net/api/v1/Activities",
-                    circuit));
+                    circuit), mock(com.exemple.activity.service.OperationTrackingService.class));
     private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new ActivityController(service))
             .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
             .setControllerAdvice(new GlobalExceptionHandler(producer, mapper))
@@ -177,7 +177,7 @@ class ActivityFailureIntegrationTest {
     void kafkaFailureIncludesGeneratedIdInSingleAudit() throws Exception {
         // Falha após gerar o ID, mas antes de confirmar a publicação do evento de criação.
         doThrow(new DependencyUnavailableException("private broker", new RuntimeException("secret")))
-                .when(events).publishCreate(eq("user-1"), any());
+                .when(events).publishCreate(eq("user-1"), any(), any());
         mvc.perform(post("/activities/create").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"title\":\"atividade\", \"completed\":false}"))
                 .andExpect(status().isServiceUnavailable())

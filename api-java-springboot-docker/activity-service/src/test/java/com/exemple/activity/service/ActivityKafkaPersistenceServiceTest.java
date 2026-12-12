@@ -22,11 +22,12 @@ import static org.mockito.Mockito.*;
 /** Testa persistência de eventos Kafka e invalidação de cache com dependências simuladas pelo Mockito. */
 class ActivityKafkaPersistenceServiceTest {
     private final ActivityRepository repository = mock(ActivityRepository.class);
+    private final org.springframework.data.mongodb.core.MongoTemplate mongo = mock(org.springframework.data.mongodb.core.MongoTemplate.class);
     private final ActivityLogRepository logs = mock(ActivityLogRepository.class);
     private final ActivityCache cache = mock(ActivityCache.class);
     private final ActivityTitleCipher cipher = new ActivityTitleCipher(Base64.getEncoder().encodeToString(new byte[32]));
     private final ActivityKafkaPersistenceService service = new ActivityKafkaPersistenceService(
-            Mappers.getMapper(ActivityMapper.class), cipher, repository, logs, cache);
+            Mappers.getMapper(ActivityMapper.class), cipher, repository, logs, cache, mongo);
 
     /** Verifica criação idempotente para o mesmo dono e rejeição de outro dono. */
     @Test
@@ -64,6 +65,7 @@ class ActivityKafkaPersistenceServiceTest {
         activity.setCacheRevision("old-item");
         when(repository.findByIdAndUserId("id", "user")).thenReturn(Optional.of(activity));
         when(cache.listRevisionBeforeWrite("user")).thenReturn("old-list");
+        when(mongo.updateFirst(any(), any(), eq(Activity.class))).thenReturn(com.mongodb.client.result.UpdateResult.acknowledged(1, 1L, null));
 
         service.updateActivityKafka(ActivityEvent.builder().id("id").userId("user").build(),
                 new ActivityWritePayload("title", null, true));
@@ -73,9 +75,9 @@ class ActivityKafkaPersistenceServiceTest {
         assertEquals("title", cipher.decrypt(activity.getEncryptedTitle(), "id", "user"));
         assertNotNull(activity.getCacheRevision());
         assertNotEquals("old-item", activity.getCacheRevision());
-        var order = inOrder(repository, cache);
+        var order = inOrder(repository, mongo, cache);
         order.verify(cache).listRevisionBeforeWrite("user");
-        order.verify(repository).save(activity);
+        order.verify(mongo).updateFirst(any(), any(), eq(Activity.class));
         order.verify(cache).invalidateActivity("user", "id", "old-item");
         order.verify(cache).invalidateList("user", "old-list");
     }
@@ -86,7 +88,7 @@ class ActivityKafkaPersistenceServiceTest {
         // Uma falha ao salvar atividade deve propagar sem remover entradas do cache.
         Activity activity = activity("id", "user");
         when(repository.findByIdAndUserId("id", "user")).thenReturn(Optional.of(activity));
-        when(repository.save(activity)).thenThrow(new DataAccessResourceFailureException("offline"));
+        when(mongo.updateFirst(any(), any(), eq(Activity.class))).thenThrow(new DataAccessResourceFailureException("offline"));
         assertThrows(DataAccessResourceFailureException.class, () -> service.updateActivityKafka(
                 ActivityEvent.builder().id("id").userId("user").build(),
                 new ActivityWritePayload("title", null, true)));

@@ -43,7 +43,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Verifica o contrato HTTP público do provedor, usando respostas fixas para as dependências.
  * Os exemplos JSON são independentes da serialização dos DTOs da aplicação.
  */
-@WebMvcTest(controllers = ActivityController.class,
+@WebMvcTest(controllers = {ActivityController.class, com.exemple.activity.controller.OperationController.class},
         properties = {"AUTH0_DOMAIN=auth.example.com", "AUTH0_AUDIENCE=activity-api",
                 "app.mock-error.enabled=false"})
 @Import({SecurityConfig.class, SecurityErrorHandler.class, GlobalExceptionHandler.class, CorrelationFilter.class})
@@ -57,6 +57,47 @@ class ActivityApiContractTest {
     @MockBean private JwtDecoder decoder;
     @MockBean private ActivityService service;
     @MockBean private ActivityProducer producer;
+    @MockBean private com.exemple.activity.service.OperationTrackingService tracking;
+
+    @Test
+    void operationLookupRequiresAuthenticationAndUsesSubject() throws Exception {
+        mvc.perform(get("/operations/op")).andExpect(status().isUnauthorized());
+        var now = Instant.parse("2025-01-01T10:00:00Z");
+        when(tracking.find("op", "user-1")).thenReturn(new com.exemple.activity.model.ActivityOperation(
+                "op", "user-1", "42", "UPDATE",
+                com.exemple.activity.model.ActivityOperation.Status.UNCERTAIN, now, now));
+        mvc.perform(get("/operations/op").header("Authorization", AUTHORIZATION))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.operationId").value("op"))
+                .andExpect(jsonPath("$.activityId").value("42"))
+                .andExpect(jsonPath("$.status").value("UNCERTAIN"))
+                .andExpect(jsonPath("$.userId").doesNotExist());
+        when(tracking.find("op", "user-1")).thenReturn(new com.exemple.activity.model.ActivityOperation(
+                "op", "user-1", "42", "UPDATE",
+                com.exemple.activity.model.ActivityOperation.Status.PROCESSING_FAILED, now, now));
+        mvc.perform(get("/operations/op").header("Authorization", AUTHORIZATION))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PROCESSING_FAILED"))
+                .andExpect(jsonPath("$.userId").doesNotExist());
+        when(tracking.find("other-op", "user-1")).thenThrow(new ResourceNotFoundException());
+        mvc.perform(get("/operations/other-op").header("Authorization", AUTHORIZATION))
+                .andExpect(status().isNotFound());
+        verify(tracking).find("other-op", "user-1");
+    }
+
+    @Test
+    void kafkaConfirmationFailureHasOperationIdInStandardError() throws Exception {
+        when(service.createActivity(any(), eq("user-1"), anyString()))
+                .thenThrow(new com.exemple.activity.exception.KafkaConfirmationException(
+                        "op-timeout", "42", new RuntimeException("private")));
+        mvc.perform(post("/activities/create").header("Authorization", AUTHORIZATION)
+                        .header(CorrelationContext.HEADER, CORRELATION_ID)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"Exemplo\",\"completed\":false}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.status").value(503))
+                .andExpect(jsonPath("$.operationId").value("op-timeout"))
+                .andExpect(jsonPath("$.correlationId").value(CORRELATION_ID))
+                .andExpect(content().string(not(containsString("private"))));
+    }
 
     /** Simula um token válido; a camada HTTP e suas regras de segurança continuam reais. */
     @BeforeEach
@@ -126,14 +167,17 @@ class ActivityApiContractTest {
     @Test
     void writeOperationsReturnAcceptedOperationMessages() throws Exception {
         when(service.createActivity(any(), eq("user-1"), anyString()))
-                .thenReturn(new ActivityCreateRequest("42", "Exemplo", false));
+                .thenReturn(new com.exemple.activity.dto.ActivityOperationResponse("42", "Cadastro em andamento. Em alguns instantes ser\u00e1 conclu\u00eddo e poder\u00e1 consultar", "op-create"));
+        when(service.updateActivity(eq("42"), any(), eq("user-1"), anyString()))
+                .thenReturn(new com.exemple.activity.dto.ActivityOperationResponse("42",
+                        "Atualização em andamento. Em alguns instantes será concluído e poderá consultar", "op-update"));
 
         mvc.perform(post("/activities/create").header("Authorization", AUTHORIZATION)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"Exemplo\",\"completed\":false}"))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(content().json("""
-                        {"id":"42","message":"Cadastro em andamento. Em alguns instantes será concluído e poderá consultar"}
+                        {"id":"42","message":"Cadastro em andamento. Em alguns instantes será concluído e poderá consultar","operationId":"op-create"}
                         """, true));
         verify(service).createActivity(eq(new ActivityCreateRequest(null, "Exemplo", false)), eq("user-1"), anyString());
 
@@ -142,7 +186,7 @@ class ActivityApiContractTest {
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(content().json("""
-                        {"id":"42","message":"Atualização em andamento. Em alguns instantes será concluído e poderá consultar"}
+                        {"id":"42","message":"Atualização em andamento. Em alguns instantes será concluído e poderá consultar","operationId":"op-update"}
                         """, true));
         verify(service).updateActivity(eq("42"),
                 argThat(value -> value.getTitle().equals("Alterado") && Boolean.TRUE.equals(value.getCompleted())),
@@ -170,7 +214,7 @@ class ActivityApiContractTest {
     @ValueSource(strings = {"abcde", "123456789012345", "Ação 123", "𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀𐐀"})
     void validTitlesAreAcceptedForCreateAndUpdate(String title) throws Exception {
         when(service.createActivity(any(), eq("user-1"), anyString()))
-                .thenReturn(new ActivityCreateRequest("42", title, false));
+                .thenReturn(new com.exemple.activity.dto.ActivityOperationResponse("42", "accepted", "op-create"));
         String body = mapper.writeValueAsString(new ActivityCreateRequest(null, title, false));
 
         mvc.perform(post("/activities/create").header("Authorization", AUTHORIZATION)

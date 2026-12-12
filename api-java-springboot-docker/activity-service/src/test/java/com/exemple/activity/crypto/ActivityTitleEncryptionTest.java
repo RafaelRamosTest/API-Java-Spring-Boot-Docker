@@ -40,6 +40,7 @@ class ActivityTitleEncryptionTest {
     private final ActivityMapper mapper = Mappers.getMapper(ActivityMapper.class);
     private final ActivityProducer producer = mock(ActivityProducer.class);
     private final ActivityRepository repository = mock(ActivityRepository.class);
+    private final org.springframework.data.mongodb.core.MongoTemplate mongo = mock(org.springframework.data.mongodb.core.MongoTemplate.class);
     private final ActivityEventPublisher publisher = new ActivityEventPublisher(producer, cipher);
     private final ActivityCache cache = new ActivityCache(
             mock(org.springframework.data.redis.core.StringRedisTemplate.class, invocation -> {
@@ -48,17 +49,22 @@ class ActivityTitleEncryptionTest {
                     new ObjectMapper().registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule()),
                     repository, cipher);
     private final ActivityService service = new ActivityService(mapper, cipher, mock(AuditLogPublisher.class),
-            publisher, repository, cache, mock(ExternalActivityClient.class));
+            publisher, repository, cache, mock(ExternalActivityClient.class), mock(com.exemple.activity.service.OperationTrackingService.class));
     private final ActivityKafkaPersistenceService persistence = new ActivityKafkaPersistenceService(
-            mapper, cipher, repository, mock(ActivityLogRepository.class), cache);
+            mapper, cipher, repository, mock(ActivityLogRepository.class), cache, mongo);
     private final ObjectMapper json = new ObjectMapper();
-    private final ActivityConsumer consumer = new ActivityConsumer(json, persistence, mapper);
+    private final ActivityConsumer consumer = new ActivityConsumer(json, persistence, mapper, mock(com.exemple.activity.service.OperationTrackingService.class));
+
+    @org.junit.jupiter.api.BeforeEach
+    void configureMongo() {
+        when(mongo.updateFirst(any(), any(), eq(Activity.class))).thenReturn(com.mongodb.client.result.UpdateResult.acknowledged(1, 1L, null));
+    }
 
     /** Verifica criptografia na criação e acesso ao título apenas em leituras autorizadas. */
     @Test
     void encryptsCreateBeforePublishingAndReturnsTitleOnlyOnAuthorizedReads() throws Exception {
         // Publica a criação e inspeciona o JSON para garantir que o título não saiu em texto aberto.
-        ActivityCreateRequest created = service.createActivity(
+        com.exemple.activity.dto.ActivityOperationResponse created = service.createActivity(
                 new ActivityCreateRequest(null, "título particular", true), "user", "POST /activities/create");
         ArgumentCaptor<ActivityEvent> event = ArgumentCaptor.forClass(ActivityEvent.class);
         verify(producer).publishEvent(eq(KafkaConfigEnum.ATIVIDADES), event.capture());
@@ -179,14 +185,14 @@ class ActivityTitleEncryptionTest {
                 """);
         assertNull(existing.getTitle());
         assertEquals("legacy update", cipher.decrypt(existing.getEncryptedTitle(), "activity-1", "user"));
-        verify(repository).save(existing);
+        verify(mongo).updateFirst(any(), any(), eq(Activity.class));
 
         // Uma cifra adulterada não pode causar nova gravação nem modificar o estado anterior.
         assertThrows(RuntimeException.class, () -> consumer.consumeActivities("""
                 {"eventType":"UPDATE","id":"activity-1","userId":"user",
                  "payload":{"encryptedTitle":"v1:AAAA","completed":false}}
                 """));
-        verify(repository, times(1)).save(existing);
+        verify(mongo, times(1)).updateFirst(any(), any(), eq(Activity.class));
         assertTrue(existing.getCompleted());
     }
 }

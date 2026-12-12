@@ -7,6 +7,7 @@ import com.exemple.activity.dto.*;
 import com.exemple.activity.exception.DependencyUnavailableException;
 import com.exemple.activity.exception.DuplicateActivityTitleException;
 import com.exemple.activity.exception.ResourceNotFoundException;
+import com.exemple.activity.exception.KafkaConfirmationException;
 import com.exemple.activity.mapper.ActivityMapper;
 import com.exemple.activity.model.Activity;
 import com.exemple.activity.producer.ActivityEventPublisher;
@@ -38,6 +39,7 @@ public class ActivityService {
     private final ActivityRepository activityRepository;
     private final ActivityCache activityCache;
     private final ExternalActivityClient externalActivityClient;
+    private final OperationTrackingService operationTrackingService;
 
     // --- FLUXO DO GET ---
     /** Consulta a fonte externa diretamente e publica auditoria da leitura. */
@@ -97,7 +99,7 @@ public class ActivityService {
 
     // --- FLUXO DO POST ---
     /** Gera um ID e publica a criação no Kafka; a persistência ocorre no consumidor. */
-    public ActivityCreateRequest createActivity(ActivityCreateRequest activity, String userId, String route) {
+    public ActivityOperationResponse createActivity(ActivityCreateRequest activity, String userId, String route) {
         ensureTitleAvailable(activity.title(), null);
         // Gera no servidor um novo ID TSID e preserva os demais dados da solicitação.
         activity = new ActivityCreateRequest(
@@ -107,24 +109,29 @@ public class ActivityService {
         );
         // A variável é usada também pela função de auditoria passada abaixo.
         ActivityCreateRequest createdActivity = activity;
+        String operationId = operationTrackingService.create(userId, createdActivity.id(), ActivityEvent.EventType.CREATE);
+        ActivityEvent trackingEvent = ActivityEvent.builder().id(createdActivity.id()).userId(userId)
+                .eventType(ActivityEvent.EventType.CREATE).operationId(operationId).build();
 
         try {
             // Publica o evento e aguarda a confirmação do Kafka; o consumidor persistirá depois.
-            activityEventPublisher.publishCreate(userId, createdActivity);
+            activityEventPublisher.publishCreate(userId, createdActivity, operationId);
         } catch (DependencyUnavailableException e) {
-            // Preserva o ID gerado na exceção para que a falha possa ser auditada.
-            throw new DependencyUnavailableException("Falha ao confirmar o cadastro no Kafka", e, createdActivity.id());
+            markUncertain(trackingEvent);
+            throw new KafkaConfirmationException(operationId, createdActivity.id(), e);
         }
 
         // Registra que a criação foi aceita, não que já foi persistida no MongoDB.
         publishAcceptedAudit(() -> auditLogPublisher.publishAcceptedLogCreate(userId, route, createdActivity.id()));
-        logger.atInfo().addKeyValue("operation", "create").log("Activity event confirmed");
-        return createdActivity;
+        logger.atInfo().addKeyValue("operation", "create").addKeyValue("operationId", operationId)
+                .log("Activity event confirmed");
+        return new ActivityOperationResponse(createdActivity.id(),
+                "Cadastro em andamento. Em alguns instantes será concluído e poderá consultar", operationId);
     }
 
     // --- FLUXO DO PUT ---
     /** Confirma a existência da atividade e publica sua atualização para processamento assíncrono. */
-    public ActivityUpdateRequest updateActivity(String id, ActivityUpdateRequest request, String userId, String route) {
+    public ActivityOperationResponse updateActivity(String id, ActivityUpdateRequest request, String userId, String route) {
         // A busca por ID e usuário impede atualizar atividades de outro proprietário.
         activityRepository.findByIdAndUserId(id, userId)
                 .orElseThrow(ResourceNotFoundException::new);
@@ -134,12 +141,31 @@ public class ActivityService {
         }
 
         // Confirma a publicação no Kafka; a atualização no MongoDB ocorre no consumidor.
-        activityEventPublisher.publishUpdate(userId, id, request);
+        String operationId = operationTrackingService.create(userId, id, ActivityEvent.EventType.UPDATE);
+        ActivityEvent trackingEvent = ActivityEvent.builder().id(id).userId(userId)
+                .eventType(ActivityEvent.EventType.UPDATE).operationId(operationId).build();
+        try {
+            activityEventPublisher.publishUpdate(userId, id, request, operationId);
+        } catch (DependencyUnavailableException e) {
+            markUncertain(trackingEvent);
+            throw new KafkaConfirmationException(operationId, id, e);
+        }
 
         // Registra a aceitação da operação sem afirmar que a atualização já foi persistida.
         publishAcceptedAudit(() -> auditLogPublisher.publishAcceptedLogUpdate(userId, route, id));
-        logger.atInfo().addKeyValue("operation", "update").log("Activity event confirmed");
-        return request;
+        logger.atInfo().addKeyValue("operation", "update").addKeyValue("operationId", operationId)
+                .log("Activity event confirmed");
+        return new ActivityOperationResponse(id,
+                "Atualização em andamento. Em alguns instantes será concluído e poderá consultar", operationId);
+    }
+
+    private void markUncertain(ActivityEvent event) {
+        try {
+            operationTrackingService.uncertain(event);
+        } catch (RuntimeException e) {
+            logger.atError().addKeyValue("operationId", event.getOperationId()).setCause(e)
+                    .log("Could not mark uncertain; persisted pending status requires reconciliation");
+        }
     }
 
     /** Compara o título com os documentos persistidos, sem distinguir maiúsculas de minúsculas. */
