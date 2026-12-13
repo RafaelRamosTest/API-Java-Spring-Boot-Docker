@@ -33,6 +33,15 @@ class Backend(BaseHTTPRequestHandler):
         pass
 
 
+class CustomerBackend(Backend):
+    def do_GET(self):
+        body = b"customer-service"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
 class GatewayTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -47,12 +56,16 @@ class GatewayTest(unittest.TestCase):
         cls.backend = ThreadingHTTPServer(("127.0.0.1", 0), Backend)
         cls.thread = threading.Thread(target=cls.backend.serve_forever, daemon=True)
         cls.thread.start()
+        cls.customer_backend = ThreadingHTTPServer(("127.0.0.1", 0), CustomerBackend)
+        cls.customer_thread = threading.Thread(target=cls.customer_backend.serve_forever, daemon=True)
+        cls.customer_thread.start()
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             cls.port = sock.getsockname()[1]
         config = (HERE / "nginx.conf").read_text(encoding="utf-8")
         config = config.replace("listen 80;", f"listen 127.0.0.1:{cls.port};")
         config = config.replace("http://activity-service:8080/", f"http://127.0.0.1:{cls.backend.server_port}/")
+        config = config.replace("http://customer-service:8080", f"http://127.0.0.1:{cls.customer_backend.server_port}")
         (cls.root / "conf" / "gateway.conf").write_text(config, encoding="utf-8")
         (cls.root / "conf" / "nginx.conf").write_text(
             "daemon off;\nworker_processes 1;\nevents { worker_connections 1024; }\n"
@@ -87,6 +100,9 @@ class GatewayTest(unittest.TestCase):
         if hasattr(cls, "backend"):
             cls.backend.shutdown()
             cls.backend.server_close()
+        if hasattr(cls, "customer_backend"):
+            cls.customer_backend.shutdown()
+            cls.customer_backend.server_close()
         shutil.rmtree(cls.root)
 
     def request(self, path, source, headers=None):
@@ -154,6 +170,24 @@ class GatewayTest(unittest.TestCase):
         })
         self.assertEqual(200, status)
         self.assertEqual({"path": "/hello", "xff": "127.0.0.7", "forwarded": None}, json.loads(body))
+
+    def test_customer_routing_and_rate_limit(self):
+        ip = "127.0.0.8"
+        start = time.monotonic()
+        for path in ("/customers", "/customers/123", "/%63ustomers", "/customers;v=1/123") * 25:
+            status, _, body = self.request(path, ip)
+            self.assertEqual(200, status, path)
+            self.assertEqual(b"customer-service", body)
+        for _ in range(50):
+            status, headers, _ = self.request("/customers/123", ip)
+            if status == 429:
+                self.assertEqual("1", headers["Retry-After"])
+                self.assertLessEqual(time.monotonic() - start, 30)
+                break
+            self.assertEqual(200, status)
+        else:
+            self.fail("customer quota was not exhausted")
+        self.assertNotEqual(b"customer-service", self.request("/customers-other", ip)[2])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,113 @@
+package com.example.customer;
+
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class CustomerServiceTest {
+    private final CustomerRepository repository = mock(CustomerRepository.class);
+    private final CustomerAudit audit = mock(CustomerAudit.class);
+    private final PlatformTransactionManager manager = mock(PlatformTransactionManager.class);
+    private final CustomerService service = new CustomerService(repository, audit, new TransactionTemplate(manager));
+    private final Customer customer = new Customer(42, "Nome", "12345678901",
+            LocalDate.of(2000, 2, 29), "11912345678", "Feminino", CustomerStatus.ATIVO,
+            OffsetDateTime.parse("2024-01-01T10:00:00Z"));
+    private final CustomerRequests.Create create = new CustomerRequests.Create("Nome", "12345678901",
+            LocalDate.of(2000, 2, 29), "11912345678", "Feminino");
+    private final CustomerRequests.Update update = new CustomerRequests.Update("Nome", LocalDate.of(2000, 2, 29),
+            "11912345678", "Feminino", CustomerStatus.INATIVO);
+
+    @BeforeEach
+    void setup() {
+        when(manager.getTransaction(any())).thenAnswer(invocation -> new SimpleTransactionStatus());
+    }
+
+    @Test
+    void createCommitsBeforeAuditAndReturnsDatabaseValues() {
+        when(repository.create(create)).thenReturn(customer);
+        assertEquals(customer, service.create(create));
+        var order = inOrder(manager, repository, audit);
+        order.verify(manager).getTransaction(any());
+        order.verify(repository).create(create);
+        order.verify(manager).commit(any());
+        order.verify(audit).record("CREATE", 42L);
+    }
+
+    @Test
+    void duplicateIsConflictEvenWhenDatabaseRejectsConcurrentInsert() {
+        when(repository.create(create)).thenThrow(new DuplicateKeyException("constraint"));
+        when(repository.findByCpf(create.cpf())).thenReturn(Optional.of(customer));
+        CustomerException ex = assertThrows(CustomerException.class, () -> service.create(create));
+        assertEquals("CPF_DUPLICADO", ex.code());
+        assertEquals(409, ex.status());
+        verify(manager).rollback(any());
+        verifyNoInteractions(audit);
+    }
+
+    @Test
+    void unrelatedUniqueConstraintIsNotMisreportedAsDuplicateCpf() {
+        when(repository.create(create)).thenThrow(new DuplicateKeyException("constraint"));
+        when(repository.findByCpf(create.cpf())).thenReturn(Optional.empty());
+        assertThrows(DuplicateKeyException.class, () -> service.create(create));
+        verifyNoInteractions(audit);
+    }
+
+    @Test
+    void failedAuditReportsAlreadyCommittedCreateAndUpdate() {
+        when(repository.create(create)).thenReturn(customer);
+        when(repository.update(42, update)).thenReturn(Optional.of(customer));
+        doThrow(new DataAccessResourceFailureException("offline")).when(audit).record(anyString(), anyLong());
+        AuditUnavailableException createError = assertThrows(AuditUnavailableException.class, () -> service.create(create));
+        AuditUnavailableException updateError = assertThrows(AuditUnavailableException.class, () -> service.update(42, update));
+        assertTrue(createError.committed());
+        assertEquals(42L, createError.customerId());
+        assertTrue(updateError.committed());
+        verify(manager, times(2)).commit(any());
+    }
+
+    @Test
+    void missingAndInactiveLookupAreDistinct() {
+        when(repository.findByCpf("12345678901")).thenReturn(Optional.empty());
+        assertEquals("CLIENTE_NAO_ENCONTRADO",
+                assertThrows(CustomerException.class, () -> service.findByCpf("12345678901")).code());
+        Customer inactive = new Customer(customer.id(), customer.nome(), customer.cpf(), customer.dataNascimento(),
+                customer.telefone(), customer.sexo(), CustomerStatus.INATIVO, customer.dataCriacao());
+        when(repository.findByCpf("12345678901")).thenReturn(Optional.of(inactive));
+        assertEquals("CADASTRO_INATIVO",
+                assertThrows(CustomerException.class, () -> service.findByCpf("12345678901")).code());
+        verify(audit).record("CONSULT", 42L);
+    }
+
+    @Test
+    void readsAndMissingUpdateAreHandled() {
+        when(repository.findByCpf("12345678901")).thenReturn(Optional.of(customer));
+        assertEquals(customer, service.findByCpf("12345678901"));
+        when(repository.findAll(CustomerStatus.INATIVO)).thenReturn(List.of(customer));
+        assertEquals(List.of(customer), service.list(CustomerStatus.INATIVO));
+        when(repository.update(1, update)).thenReturn(Optional.empty());
+        assertEquals("CLIENTE_NAO_ENCONTRADO",
+                assertThrows(CustomerException.class, () -> service.update(1, update)).code());
+        verify(manager).rollback(any());
+    }
+
+    @Test
+    void auditFailureOnReadIsNotPresentedAsSuccess() {
+        when(repository.findAll(null)).thenReturn(List.of(customer));
+        doThrow(new DataAccessResourceFailureException("offline")).when(audit).record("LIST", null);
+        AuditUnavailableException ex = assertThrows(AuditUnavailableException.class, () -> service.list(null));
+        assertFalse(ex.committed());
+        assertNull(ex.customerId());
+    }
+}

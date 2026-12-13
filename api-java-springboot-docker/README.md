@@ -13,6 +13,7 @@ poliglota utilizando MongoDB local corporativo/físico fora do ecossistema de co
 * **Spring Boot Actuator** (saúde e métricas da aplicação)
 * **Apache Kafka** (Zookeeper + Kafka Broker para comunicação assíncrona)
 * **MongoDB** (Banco de dados NoSQL executado nativamente na máquina hospedeira)
+* **PostgreSQL** (banco local para clientes, independente do `activity-service`)
 * **Jackson Datatype JSR310** (Serialização avançada de tipos temporais do Java 8)
 * **Docker & Docker Compose** (Orquestração simplificada de infraestrutura)
 
@@ -413,11 +414,79 @@ O Redis é destinado somente ao desenvolvimento local: não possui autenticaçã
 `6379` é publicada apenas em `127.0.0.1` e seus dados não são persistidos em volume. Outros
 containers na mesma rede Docker também podem acessá-lo; não use essa configuração em produção.
 
+O serviço de clientes usa o PostgreSQL instalado na máquina hospedeira; o `activity-service`
+continua usando MongoDB. Configure `POSTGRES_JDBC_URL`, `POSTGRES_USER`, `POSTGRES_PASSWORD` e
+`CUSTOMER_MONGODB_URI` no `.env`. No Compose, a URL JDBC deve usar `host.docker.internal`
+em vez de `localhost`; na execução diretamente pela IDE ou Maven, use `localhost` quando os
+bancos estiverem na própria máquina. O PostgreSQL e o MongoDB devem aceitar conexões vindas
+do Docker: ajuste suas regras de escuta, acesso e firewall para a rede necessária, sem liberá-los
+para todas as origens. Use credenciais individuais e TLS quando apropriado.
+
+O serviço PostgreSQL opcional do Compose não é iniciado por padrão. Para usá-lo em vez do banco
+instalado, execute `docker compose --profile docker-postgres up -d postgres`, configure
+`POSTGRES_DB`, `POSTGRES_USER` e `POSTGRES_PASSWORD` e aponte `POSTGRES_JDBC_URL` para
+`jdbc:postgresql://postgres:5432/<banco>`. Essa instância é separada da instalação local, usa
+o volume `postgres-data` e pode disputar a porta 5432 com ela. A configuração das variáveis de
+inicialização não altera usuários, senhas ou bancos de um volume já inicializado.
+
+### API de clientes
+
+O `customer-service` usa a tabela `customers` existente no PostgreSQL, sem criá-la ou alterá-la.
+Ela deve conter as colunas `id`, `nome`, `cpf`, `data_nascimento`, `telefone`, `sexo`, `status`
+e `data_criacao`, com `id` e `data_criacao` gerados pelo banco e uma restrição `UNIQUE` em
+`cpf`. As operações exigem um JWT válido com emissor e audiência do Auth0 configurados.
+O acesso pelo gateway usa `http://localhost:8082`:
+
+| Método | Rota | Resultado |
+|---|---|---|
+| POST | `/customers` | Cadastra cliente como `ATIVO`; retorna 201. CPF duplicado retorna 409, mesmo em cadastro inativo. |
+| PUT | `/customers/{id}` | Substitui os dados editáveis e o status; retorna 200 ou 404 se não existir. O CPF não pode ser alterado. |
+| GET | `/customers` | Lista ativos e inativos. Opcionalmente filtre por `?status=ATIVO` ou `?status=INATIVO`. |
+| POST | `/customers/consultas` | Consulta por CPF no corpo; retorna 200 para ativo, 409 para cadastro inativo ou 404 se não existir. |
+
+Todos os campos são obrigatórios: nome não vazio com até 50 caracteres; CPF e telefone com
+exatamente 11 dígitos, informados como texto; data de nascimento em `dd/MM/aaaa`; e sexo não
+vazio com até 9 caracteres. A alteração recebe os mesmos campos, exceto CPF, mais `status`
+(`ATIVO` ou `INATIVO`). O cadastro não recebe `status`. Por exemplo:
+
+```json
+{
+  "nome": "Maria Exemplo",
+  "cpf": "12345678901",
+  "dataNascimento": "25/10/1990",
+  "telefone": "11912345678",
+  "sexo": "Feminino"
+}
+```
+
+Para consultar, envie `{"cpf":"12345678901"}` a `/customers/consultas`. O CPF fica no
+corpo, não na URL; não registre corpos de requisições com dados pessoais em proxies ou logs.
+A API retorna 400 para dados inválidos. Os erros de cliente incluem `codigo` e `mensagem`.
+Exemplo de consulta no PowerShell, com `$token` contendo o JWT:
+
+```powershell
+curl.exe -X POST "http://localhost:8082/customers/consultas" `
+  -H "Authorization: Bearer $token" -H "Content-Type: application/json" `
+  -d '{\"cpf\":\"12345678901\"}'
+```
+
+A criação, alteração, listagem e consulta encontrada registram auditoria na coleção MongoDB
+`customer_audit`, com operação, ID do cliente quando aplicável e horário, sem CPF ou outros
+dados cadastrais. Requisições inválidas e consultas não encontradas não geram eventos.
+PostgreSQL e MongoDB não compartilham transação: se a auditoria falhar após uma criação ou
+alteração, a API retorna 503 `AUDITORIA_INDISPONIVEL` com `gravacaoConfirmada=true` e
+`customerId`. Verifique o cadastro antes de tentar novamente; não há reconciliação automática
+da auditoria. Para falhas de auditoria em leituras, `gravacaoConfirmada` é `false`.
+
+Para executar o teste de integração de clientes no Windows, use
+`.\customer-service\run-real-databases-test.ps1`. Ele cria e remove containers temporários
+isolados de PostgreSQL e MongoDB; não utiliza os bancos configurados no `.env`.
+
 ### Limitação de requisições
 
 O Compose encaminha o tráfego HTTP pelo Nginx, sem publicar a porta HTTP do serviço diretamente.
 O gateway limita cada endereço de origem a 10 requisições por minuto em `/auth/token` e
-100 por minuto em `/activities` e suas subrotas. Os limites permitem rajadas e são repostos
+100 por minuto, separadamente, em `/activities` e `/customers` e suas subrotas. Os limites permitem rajadas e são repostos
 gradualmente; ao ultrapassá-los, o gateway retorna HTTP 429 com `Retry-After` indicativo,
 sem garantia de disponibilidade após a espera. No perfil
 `docker`, `/auth/token` permanece indisponível. Ao executar a aplicação diretamente pela IDE

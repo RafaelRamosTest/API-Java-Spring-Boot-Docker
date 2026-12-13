@@ -19,6 +19,7 @@
 
     <modules>
         <module>activity-service</module>
+        <module>customer-service</module>
         <!-- outros módulos -->
     </modules>
 

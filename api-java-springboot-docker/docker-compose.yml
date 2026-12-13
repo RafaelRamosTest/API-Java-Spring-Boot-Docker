@@ -47,6 +47,23 @@ services:
       timeout: 3s
       retries: 10
 
+  postgres:
+    profiles: ["docker-postgres"]
+    image: postgres:16-alpine
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-app_db}
+      POSTGRES_USER: ${POSTGRES_USER:-app_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   #mongodb:
     #  image: mongo:latest
     #  container_name: mongodb-container
@@ -65,6 +82,20 @@ services:
       - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
       - activity-service
+      - customer-service
+
+  customer-service:
+    build: ./customer-service
+    environment:
+      SERVER_PORT: 8080
+      POSTGRES_JDBC_URL: ${POSTGRES_JDBC_URL:-jdbc:postgresql://host.docker.internal:5432/app_db}
+      POSTGRES_USER: ${POSTGRES_USER:-app_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      SPRING_DATA_MONGODB_URI: ${CUSTOMER_MONGODB_URI:-mongodb://host.docker.internal:27017/customer_db}
+      AUTH0_DOMAIN: ${AUTH0_DOMAIN:?Defina AUTH0_DOMAIN no arquivo .env ou no ambiente}
+      AUTH0_AUDIENCE: ${AUTH0_AUDIENCE:?Defina AUTH0_AUDIENCE no arquivo .env ou no ambiente}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
   activity-service:
     build: ./activity-service
@@ -117,3 +148,4 @@ services:
 
 volumes:
   mongo-data:
+  postgres-data:
