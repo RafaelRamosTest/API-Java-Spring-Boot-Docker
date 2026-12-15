@@ -1,31 +1,59 @@
 package com.example.customer;
 
+import com.example.customer.service.CustomerOperations;
+import com.example.customer.service.CustomerService;
+import com.example.customer.dto.CustomerRequests;
+import com.example.customer.exception.CustomerException;
+import com.example.customer.model.Customer;
+import com.example.customer.model.CustomerStatus;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Set;
 import org.bson.Document;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.*;
 
 @EnabledIfSystemProperty(named = "customer.integration", matches = "true")
 @SpringBootTest(properties = {
         "AUTH0_DOMAIN=example.invalid",
         "AUTH0_AUDIENCE=integration-test",
+        "CUSTOMER_ENCRYPTION_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "spring.kafka.listener.auto-startup=false",
+        "CUSTOMER_DISPATCH_INTERVAL_MS=3600000", "CUSTOMER_AUDIT_INTERVAL_MS=3600000",
         "spring.security.oauth2.resourceserver.jwt.jwk-set-uri=https://example.invalid/jwks"
 })
 class CustomerRealDatabasesTest {
     @Autowired CustomerService service;
     @Autowired JdbcTemplate jdbc;
     @Autowired MongoTemplate mongo;
+    @Autowired CustomerOperations operations;
+    @MockBean StringRedisTemplate redis;
+    @MockBean KafkaTemplate<String, String> kafka;
+
+    @BeforeEach
+    @SuppressWarnings("unchecked")
+    void isolateExternalServices() {
+        ValueOperations<String, String> values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        lenient().when(kafka.send(anyString(), anyString(), anyString()))
+                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
+    }
 
     @DynamicPropertySource
     static void databaseProperties(DynamicPropertyRegistry registry) {
@@ -44,7 +72,7 @@ class CustomerRealDatabasesTest {
     }
 
     @Test
-    void persistsAndAuditsCustomerLifecycle() {
+    void persistsAndAuditsCustomerLifecycle() throws Exception {
         var create = new CustomerRequests.Create("Cliente Teste", "12345678901",
                 LocalDate.of(1990, 3, 5), "11912345678", "Feminino");
         Customer created = service.create(create);
@@ -85,8 +113,9 @@ class CustomerRealDatabasesTest {
 
         List<Document> events = mongo.getCollection("customer_audit").find().into(new java.util.ArrayList<>());
         assertEquals(6, events.size());
-        assertEquals(List.of("CREATE", "CONSULT", "UPDATE", "LIST", "LIST", "CONSULT"),
-                events.stream().map(event -> event.getString("operation")).toList());
+        var counts = events.stream().collect(java.util.stream.Collectors.groupingBy(
+                event -> event.getString("operation"), java.util.stream.Collectors.counting()));
+        assertEquals(java.util.Map.of("CREATE", 1L, "CONSULT", 2L, "UPDATE", 1L, "LIST", 2L), counts);
         for (Document event : events) {
             assertTrue(Set.of("_id", "_class", "operation", "customerId", "timestamp").containsAll(event.keySet()));
             assertNotNull(event.getDate("timestamp"));
@@ -96,5 +125,44 @@ class CustomerRealDatabasesTest {
                 assertNull(event.get("customerId"));
             }
         }
+
+        assertConcurrentOperations();
+    }
+
+    private void assertConcurrentOperations() throws Exception {
+        var asynchronous = new CustomerRequests.Create("Outra Pessoa", "22345678901",
+                LocalDate.of(1990, 3, 5), "11912345678", "Feminino");
+        var first = operations.submit("CREATE", null, asynchronous, "owner");
+        var second = operations.submit("CREATE", null, asynchronous, "another-owner");
+        String stored = jdbc.queryForObject("SELECT payload FROM customer_operations WHERE id=?", String.class,
+                first.operationId());
+        assertNotNull(stored);
+        assertFalse(stored.contains(asynchronous.cpf()));
+        assertEquals("PENDING", operations.get(first.operationId(), "owner").status());
+        assertThrows(CustomerException.class, () -> operations.get(first.operationId(), "another-owner"));
+
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(3);
+        try {
+            var a = executor.submit(() -> operations.process(first.operationId()));
+            var b = executor.submit(() -> operations.process(first.operationId()));
+            var c = executor.submit(() -> operations.process(second.operationId()));
+            a.get();
+            b.get();
+            c.get();
+        } finally {
+            executor.shutdownNow();
+        }
+        var firstResult = operations.get(first.operationId(), "owner");
+        var secondResult = operations.get(second.operationId(), "another-owner");
+        assertEquals(Set.of("SUCCEEDED", "FAILED"),
+                new java.util.HashSet<>(List.of(firstResult.status(), secondResult.status())));
+        assertEquals("CPF_DUPLICADO", firstResult.codigo() == null ? secondResult.codigo() : firstResult.codigo());
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM customers WHERE cpf=?", Integer.class,
+                asynchronous.cpf()));
+        var missing = operations.submit("UPDATE", Long.MAX_VALUE,
+                new CustomerRequests.Update("Nome", LocalDate.of(2000, 1, 1), "11912345678",
+                        "Outro", CustomerStatus.ATIVO), "owner");
+        operations.process(missing.operationId());
+        assertEquals("CLIENTE_NAO_ENCONTRADO", operations.get(missing.operationId(), "owner").codigo());
     }
 }

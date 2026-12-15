@@ -1,50 +1,139 @@
 # Customer service
 
-Java 17 / Spring Boot 3.2.5. A tabela PostgreSQL `customers` deve existir previamente,
-com a restricao UNIQUE no CPF e os defaults de `id` e `data_criacao`; o servico nao
-cria ou altera tabelas. O MongoDB armazena auditoria na colecao `customer_audit`.
+Java 17 / Spring Boot 3. PostgreSQL armazena clientes e operacoes; Kafka transporta
+notificacoes de escrita; Redis acelera listagens; MongoDB recebe auditoria.
+Clientes sao compartilhados entre todos os usuarios autenticados. Operacoes, nao:
+somente o mesmo `sub` do JWT que as criou pode consulta-las.
 
-Configure `POSTGRES_JDBC_URL` (URL JDBC completa), `POSTGRES_USER`, `POSTGRES_PASSWORD`,
-`SPRING_DATA_MONGODB_URI`, `AUTH0_DOMAIN` (somente dominio, sem protocolo ou barra)
-e `AUTH0_AUDIENCE`. O JWT Bearer deve ter emissor `https://<AUTH0_DOMAIN>/`, audiencia
-correta, assinatura valida e estar dentro da validade. `SERVER_PORT` e opcional (8080).
-Em Docker, use nomes de hosts alcancaveis pelo container, nao `localhost` para bancos
-externos. Para gerar a imagem, execute `mvn -f customer-service\pom.xml package`
-na raiz e depois `docker build -t customer-service customer-service`.
+## Preparacao e integracao
 
-Todas as rotas abaixo exigem Bearer JWT. `GET /actuator/health` e publico.
+1. Preserve a tabela `customers` existente, seus defaults e `UNIQUE (cpf)`. Antes
+   de iniciar **qualquer** instancia, aplique `src\main\resources\customer-auxiliary-schema.sql`
+   no mesmo banco/esquema PostgreSQL, usando uma conta com permissao DDL. O script e
+   idempotente para uma instalacao nova/ja aplicada; nao converte versoes diferentes
+   preexistentes das tabelas auxiliares. Nao recria nem altera `customers`.
+   Exemplo PowerShell: `psql "<conexao>" -v ON_ERROR_STOP=1 -f customer-service\src\main\resources\customer-auxiliary-schema.sql`.
+   A conta da aplicacao precisa de SELECT/INSERT/UPDATE nas tabelas auxiliares,
+   alem das permissoes existentes em `customers` e sua sequencia.
+2. Crie previamente o topico Kafka (default `customer-writes-v1`) e conceda
+   permissao de leitura, escrita e acesso ao grupo. Configure brokers anunciados
+   alcancaveis por todas as instancias. Nao use o topico de Activity.
+3. Configure `POSTGRES_JDBC_URL`, `POSTGRES_USER`, `POSTGRES_PASSWORD`,
+   `SPRING_DATA_MONGODB_URI`, `AUTH0_DOMAIN` (sem protocolo/barra),
+   `AUTH0_AUDIENCE`, `SPRING_KAFKA_BOOTSTRAP_SERVERS`, `SPRING_DATA_REDIS_HOST`, `REDIS_PORT`
+   e `CUSTOMER_ENCRYPTION_KEY`. O gateway encaminha inclusive
+   `GET /customers/operations/{operationId}` sem remover o bearer token.
+   `SERVER_PORT` e opcional (8080). `CUSTOMER_KAFKA_TOPIC` e
+   `CUSTOMER_KAFKA_GROUP` sao opcionais (defaults `customer-writes-v1` e
+   `customer-service-v1`); use o mesmo grupo e banco em todas as replicas.
+   `REDIS_PASSWORD`, `REDIS_CONNECT_TIMEOUT`, `REDIS_TIMEOUT`,
+   `CUSTOMER_DISPATCH_INTERVAL_MS` e `CUSTOMER_AUDIT_INTERVAL_MS` sao opcionais;
+   os intervalos padrao sao 5000 ms.
+4. `CUSTOMER_ENCRYPTION_KEY` e obrigatoria e deve ser base64 de **32 bytes aleatorios**,
+   exclusiva deste servico e igual em todas as instancias. Gere e armazene-a em um
+   gerenciador de segredos; nao a versione. Em PowerShell, por exemplo, gere uma vez
+   com `[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))`
+   (em PowerShell/.NET antigo use `RandomNumberGenerator.Create().GetBytes`).
+   Perder/trocar a chave torna operacoes pendentes indecifraveis; nao ha rotacao
+   automatica. Planeje migracao das pendencias e limpeza do Redis antes de troca.
+5. Proteja rede, credenciais e trafego entre servicos: configure TLS/autenticacao
+   do PostgreSQL, MongoDB, Redis e Kafka conforme o ambiente (por exemplo,
+   `SPRING_DATA_REDIS_SSL_ENABLED=true` e propriedades Spring Kafka para SASL/TLS);
+   os defaults locais nao habilitam TLS. Restringir ACLs do topico, banco, Redis e
+   MongoDB; nunca registrar corpos, CPF, credenciais ou valores descriptografados.
+   JWT exige assinatura, emissor `https://<AUTH0_DOMAIN>/`, audiencia e validade.
 
-* `POST /customers`: cria com `nome`, `cpf`, `dataNascimento`, `telefone`, `sexo`;
-  retorna 201 e o cliente. Status inicial sempre `ATIVO`.
-* `PUT /customers/{id}`: substitui `nome`, `dataNascimento`, `telefone`, `sexo`,
-  `status` e retorna 200. CPF nao pode ser informado nem alterado.
-* `GET /customers`: lista todos; `?status=ATIVO` ou `?status=INATIVO` filtra.
-* `POST /customers/consultas`: consulta exclusivamente por CPF no corpo
-  `{"cpf":"12345678901"}`, retornando 200 para ativo, 409 `CADASTRO_INATIVO`
-  para inativo ou 404 `CLIENTE_NAO_ENCONTRADO`. O corpo evita expor CPF na URL.
+Para build, `mvn -f customer-service\pom.xml package` e
+`docker build -t customer-service customer-service`.
 
-CPF e telefone sao strings com exatamente 11 digitos ASCII (telefone inclui DDD);
-nome nao vazio tem ate 50 caracteres, sexo nao vazio ate 9; data usa `dd/MM/yyyy`
-e status aceita apenas `ATIVO` ou `INATIVO`. Campos desconhecidos sao rejeitados.
-CPF duplicado, inclusive de cliente inativo, retorna 409 `CPF_DUPLICADO`, inclusive
-sob concorrencia, pela restricao unica do PostgreSQL. Requisicoes invalidas retornam
-400 `DADOS_INVALIDOS`. `id` e `dataCriacao` sao gerados pelo banco e nao podem
-ser fornecidos pelo cliente. Uma lista inclui dados dos clientes inativos.
+## API
 
-## Auditoria e consistencia
+Todas as rotas exigem JWT, exceto `GET /actuator/health`.
 
-Gravacoes sao confirmadas no PostgreSQL antes de inserir uma auditoria no MongoDB
-com write concern `ACKNOWLEDGED` (confirmacao do servidor primario, nao maioria);
-nao existe transacao distribuida ou outbox. Os eventos de criacao, atualizacao,
-listagem e consulta encontrada contem apenas operacao, ID interno quando aplicavel
-e instante, sem dados pessoais nem credenciais. Consultas nao encontradas e
-requisicoes invalidas nao geram evento. Uma resposta 2xx exige auditoria confirmada.
-Se a auditoria falhar ou sua confirmacao for incerta, retorna 503
-`AUDITORIA_INDISPONIVEL`: em gravacoes, `gravacaoConfirmada=true` e `customerId`
-indicam que o PostgreSQL ja confirmou. Nao repita cegamente: consulte/reconcilie
-antes de tentar novamente. Em leituras, `gravacaoConfirmada=false`. Uma falha de
-confirmacao pode significar que o evento Mongo foi salvo mesmo com resposta 503;
-nao ha reconciliacao automatica nem garantia de entrega da auditoria. Falhas no
-PostgreSQL retornam 503 `BANCO_INDISPONIVEL` e podem deixar o resultado do commit
-incerto. A aplicacao nao registra CPFs, corpos ou dados pessoais nos seus logs;
-infraestrutura externa, incluindo proxies e bancos, deve ser configurada igualmente.
+* `POST /customers`: recebe `nome`, `cpf`, `dataNascimento`, `telefone`, `sexo`.
+  O status inicial e `ATIVO`.
+* `PUT /customers/{id}`: recebe `nome`, `dataNascimento`, `telefone`, `sexo`,
+  `status`. CPF nao pode ser enviado/alterado.
+* Ambos retornam **202** apos persistir a operacao e seu payload cifrado no
+  PostgreSQL, nao apos concluir a escrita de cliente. Exemplo:
+  `{"operationId":"<uuid>","status":"PENDING","customerId":null,"codigo":null,"auditoria":"PENDING","consulta":"/customers/operations/<uuid>"}`.
+* `GET /customers/operations/{operationId}` retorna 200 com `PENDING`,
+  `SUCCEEDED` (e `customerId`) ou `FAILED` (e `codigo`). Falhas definitivas:
+  `CPF_DUPLICADO` ou `CLIENTE_NAO_ENCONTRADO`. A operacao inexistente ou de outro
+  `sub` retorna 404 `OPERACAO_NAO_ENCONTRADA`. `auditoria` e `PENDING`,
+  `CONFIRMED` ou `NOT_REQUIRED`; `SUCCEEDED` confirma PostgreSQL, nao MongoDB.
+* `GET /customers` lista todos, opcionalmente `?status=ATIVO|INATIVO`.
+* `POST /customers/consultas` recebe `{"cpf":"12345678901"}`, retornando
+  cliente ativo, 409 `CADASTRO_INATIVO` ou 404 `CLIENTE_NAO_ENCONTRADO`.
+
+CPF e telefone sao strings de 11 digitos ASCII (telefone inclui DDD); nome nao
+vazio tem ate 50 caracteres, sexo nao vazio ate 9; data usa `dd/MM/yyyy`; status
+aceita somente `ATIVO` ou `INATIVO`. Campos desconhecidos sao rejeitados.
+Requisicoes invalidas retornam 400 `DADOS_INVALIDOS`. `id` e `dataCriacao` sao
+gerados pelo banco. CPF duplicado inclui cliente inativo e e protegido pela
+constraint unica, inclusive em concorrencia.
+
+## Consistencia, falhas e seguranca
+
+O registro da operacao e seu payload cifrado constituem uma outbox transacional.
+Um publicador reenvia eventos pendentes ao Kafka. A chave contem somente o UUID
+aleatorio da operacao; o evento completo e cifrado e autenticado com AES-256-GCM,
+usando o UUID como contexto. O payload da requisicao tambem permanece cifrado
+dentro do evento; nao ha CPF nem dados pessoais em claro na chave ou no valor.
+O consumidor autentica o evento e verifica seus dados contra a operacao pendente
+persistida antes de aplica-la. O consumidor bloqueia a operacao
+no PostgreSQL e grava cliente, resultado e nova geracao de cache na **mesma
+transacao**. Reentregas e replicas concorrentes nao reaplicam uma operacao
+concluida. Isto nao e exactly-once no Kafka nem deduplicacao de requisicoes HTTP
+distintas; operacoes diferentes, inclusive atualizacoes do mesmo cliente, nao
+tem garantia de ordem. Aguarde a conclusao de uma antes de enviar a proxima quando
+a ordem importar. O payload usa AES-256-GCM com nonce aleatorio e autenticacao vinculada
+ao ID; e removido do PostgreSQL ao concluir a operacao. Eventos cifrados podem
+permanecer no Kafka conforme a retencao configurada; limitar a retencao e acesso.
+Erros tecnicos deixam `PENDING` para
+reprocessamento; monitore pendencias e disponibilidade. Nao ha prazo maximo,
+DLQ nem expurgo automatico das operacoes.
+
+Se a confirmacao do commit da submissao falhar, 503 `CONFIRMACAO_INCERTA`
+inclui `operationId` e `consulta`. Consulte com o mesmo usuario; nao repita
+cegamente. 404 nao prova que uma transacao ainda em andamento nao sera confirmada.
+Se a conexao HTTP cair antes da resposta, o cliente pode nao receber o ID; nao ha
+chave de idempotencia HTTP, portanto reconcilie antes de reenviar. Uma falha
+PostgreSQL em leitura retorna 503 `BANCO_INDISPONIVEL`.
+
+Na escrita concluida, auditoria Mongo e reconciliada assincronamente por ID
+deterministico de operacao, com `ACKNOWLEDGED`; falhas/confirmacoes incertas sao
+repetidas, sem transacao distribuida. A leitura ainda exige auditoria Mongo
+confirmada: falha retorna 503 `AUDITORIA_INDISPONIVEL` com
+`gravacaoConfirmada=false`. Auditoria contem somente tipo, ID interno e instante.
+
+O Redis armazena apenas listagens cifradas e autenticadas com AES-GCM, associadas
+a chave da entrada, por ate cinco minutos; nao usa CPF em chaves. A geracao vem
+do PostgreSQL antes e depois da leitura e muda na mesma transacao da escrita,
+impedindo que um preenchimento concorrente ou outra instancia sirva cache antigo
+apos a escrita confirmada. Redis indisponivel ou valor adulterado resulta em
+leitura no PostgreSQL; PostgreSQL indisponivel nao usa cache antigo. Escritas
+externas a este servico **devem** incrementar `customer_cache_generation` na
+mesma transacao. Ao restaurar banco, reutilizar Redis com outro banco/ambiente ou
+redefinir geracao, limpe as chaves `customer:list:v1:*` ou use uma instancia/
+banco Redis isolado (`SPRING_DATA_REDIS_DATABASE`) para evitar colisoes.
+
+## Testes
+
+`mvn -f customer-service\pom.xml test` executa testes locais. O teste opcional
+com PostgreSQL e MongoDB reais usa Docker Desktop iniciado (daemon acessivel),
+Java 17+, Maven e PowerShell. Na raiz do projeto execute
+`.\customer-service\run-real-databases-test.ps1`. O script cria bancos isolados
+em containers com portas locais e credenciais aleatorias, aplica o esquema
+auxiliar duas vezes para verificar idempotencia e remove os containers ao final.
+Precisa poder obter as imagens `postgres:16-alpine` e `mongo:latest`.
+
+O teste verifica o ciclo de vida, auditoria, concorrencia e reentrega diretamente
+no processador; Redis e produtor Kafka sao mocks e o consumidor Kafka esta
+desabilitado, sem conexao aos servicos locais. Nao substitui teste ponta a ponta
+com Kafka, Redis e multiplas replicas reais. Executar manualmente
+`CustomerRealDatabasesTest` com `-Dcustomer.integration=true` exige definir
+`CUSTOMER_TEST_JDBC_URL`, `CUSTOMER_TEST_PG_USER`, `CUSTOMER_TEST_PG_PASSWORD`
+e `CUSTOMER_TEST_MONGO_URI` apontando para bancos **vazios e dedicados**;
+eles precisam conter previamente `customers` e o esquema auxiliar. O teste grava
+dados e nao limpa bancos fornecidos manualmente. Sem a propriedade, ele e ignorado.

@@ -1,4 +1,4 @@
-package com.example.customer;
+package com.example.customer.exception;
 
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
@@ -26,9 +26,20 @@ class CustomerExceptionHandler {
             case "CPF_DUPLICADO" -> "CPF ja cadastrado.";
             case "CADASTRO_INATIVO" -> "Cadastro inativo.";
             case "DADOS_INVALIDOS" -> "Dados informados invalidos.";
+            case "OPERACAO_NAO_ENCONTRADA" -> "Operacao nao encontrada.";
             default -> "Cliente nao encontrado.";
         };
         return ResponseEntity.status(ex.status()).body(new ErrorResponse(ex.code(), message, null, null));
+    }
+
+    record UncertainResponse(String codigo, String mensagem, java.util.UUID operationId, String consulta) {}
+
+    @ExceptionHandler(SubmissionUncertainException.class)
+    ResponseEntity<UncertainResponse> uncertain(SubmissionUncertainException ex) {
+        log.error("Customer operation acceptance could not be confirmed");
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(new UncertainResponse(
+                "CONFIRMACAO_INCERTA", "A operacao pode ter sido aceita; consulte antes de repetir.",
+                ex.operationId(), "/customers/operations/" + ex.operationId()));
     }
 
     @ExceptionHandler(AuditUnavailableException.class)

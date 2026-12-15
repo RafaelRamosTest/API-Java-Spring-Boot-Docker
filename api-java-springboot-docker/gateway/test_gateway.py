@@ -174,7 +174,8 @@ class GatewayTest(unittest.TestCase):
     def test_customer_routing_and_rate_limit(self):
         ip = "127.0.0.8"
         start = time.monotonic()
-        for path in ("/customers", "/customers/123", "/%63ustomers", "/customers;v=1/123") * 25:
+        for path in ("/customers", "/customers/123", "/customers/operations/abc",
+                     "/%63ustomers", "/customers;v=1/123") * 20:
             status, _, body = self.request(path, ip)
             self.assertEqual(200, status, path)
             self.assertEqual(b"customer-service", body)

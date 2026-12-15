@@ -1,4 +1,4 @@
-package com.example.customer;
+package com.example.customer.dto;
 
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;

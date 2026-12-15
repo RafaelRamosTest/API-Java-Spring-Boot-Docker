@@ -1,5 +1,6 @@
 package com.example.customer;
 
+import com.example.customer.config.SecurityConfig;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.RSASSASigner;

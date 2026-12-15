@@ -1,5 +1,13 @@
-package com.example.customer;
+package com.example.customer.service;
 
+import com.example.customer.audit.CustomerAudit;
+import com.example.customer.cache.CustomerCache;
+import com.example.customer.dto.CustomerRequests;
+import com.example.customer.exception.AuditUnavailableException;
+import com.example.customer.exception.CustomerException;
+import com.example.customer.model.Customer;
+import com.example.customer.model.CustomerStatus;
+import com.example.customer.repository.CustomerRepository;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -20,7 +28,8 @@ class CustomerServiceTest {
     private final CustomerRepository repository = mock(CustomerRepository.class);
     private final CustomerAudit audit = mock(CustomerAudit.class);
     private final PlatformTransactionManager manager = mock(PlatformTransactionManager.class);
-    private final CustomerService service = new CustomerService(repository, audit, new TransactionTemplate(manager));
+    private final CustomerCache cache = mock(CustomerCache.class);
+    private final CustomerService service = new CustomerService(repository, audit, new TransactionTemplate(manager), cache);
     private final Customer customer = new Customer(42, "Nome", "12345678901",
             LocalDate.of(2000, 2, 29), "11912345678", "Feminino", CustomerStatus.ATIVO,
             OffsetDateTime.parse("2024-01-01T10:00:00Z"));
@@ -94,7 +103,7 @@ class CustomerServiceTest {
     void readsAndMissingUpdateAreHandled() {
         when(repository.findByCpf("12345678901")).thenReturn(Optional.of(customer));
         assertEquals(customer, service.findByCpf("12345678901"));
-        when(repository.findAll(CustomerStatus.INATIVO)).thenReturn(List.of(customer));
+        when(cache.list(CustomerStatus.INATIVO)).thenReturn(List.of(customer));
         assertEquals(List.of(customer), service.list(CustomerStatus.INATIVO));
         when(repository.update(1, update)).thenReturn(Optional.empty());
         assertEquals("CLIENTE_NAO_ENCONTRADO",
@@ -104,7 +113,7 @@ class CustomerServiceTest {
 
     @Test
     void auditFailureOnReadIsNotPresentedAsSuccess() {
-        when(repository.findAll(null)).thenReturn(List.of(customer));
+        when(cache.list(null)).thenReturn(List.of(customer));
         doThrow(new DataAccessResourceFailureException("offline")).when(audit).record("LIST", null);
         AuditUnavailableException ex = assertThrows(AuditUnavailableException.class, () -> service.list(null));
         assertFalse(ex.committed());

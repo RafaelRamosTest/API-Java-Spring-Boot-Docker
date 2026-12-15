@@ -94,6 +94,12 @@ services:
       SPRING_DATA_MONGODB_URI: ${CUSTOMER_MONGODB_URI:-mongodb://host.docker.internal:27017/customer_db}
       AUTH0_DOMAIN: ${AUTH0_DOMAIN:?Defina AUTH0_DOMAIN no arquivo .env ou no ambiente}
       AUTH0_AUDIENCE: ${AUTH0_AUDIENCE:?Defina AUTH0_AUDIENCE no arquivo .env ou no ambiente}
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SPRING_DATA_REDIS_HOST: redis
+      CUSTOMER_ENCRYPTION_KEY: ${CUSTOMER_ENCRYPTION_KEY:?Defina CUSTOMER_ENCRYPTION_KEY no arquivo .env ou no ambiente}
+    depends_on:
+      - kafka
+      - redis
     extra_hosts:
       - "host.docker.internal:host-gateway"
 

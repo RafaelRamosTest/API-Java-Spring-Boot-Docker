@@ -1,5 +1,8 @@
-package com.example.customer;
+package com.example.customer.repository;
 
+import com.example.customer.dto.CustomerRequests;
+import com.example.customer.model.Customer;
+import com.example.customer.model.CustomerStatus;
 import java.sql.Date;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -10,7 +13,7 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
 @Repository
-class CustomerRepository {
+public class CustomerRepository {
     private static final String COLUMNS = "id, nome, cpf, data_nascimento, telefone, sexo, status, data_criacao";
     private static final RowMapper<Customer> MAPPER = (rs, row) -> new Customer(
             rs.getLong("id"), rs.getString("nome"), rs.getString("cpf"),
@@ -23,21 +26,28 @@ class CustomerRepository {
         this.jdbc = jdbc;
     }
 
-    Customer create(CustomerRequests.Create request) {
+    public Customer create(CustomerRequests.Create request) {
         return jdbc.queryForObject("INSERT INTO customers (nome, cpf, data_nascimento, telefone, sexo, status) "
                         + "VALUES (?, ?, ?, ?, ?, 'ATIVO') RETURNING " + COLUMNS,
                 MAPPER, request.nome(), request.cpf(), Date.valueOf(request.dataNascimento()),
                 request.telefone(), request.sexo());
     }
 
-    Optional<Customer> update(long id, CustomerRequests.Update request) {
+    public Optional<Customer> createIfAbsent(CustomerRequests.Create request) {
+        return jdbc.query("INSERT INTO customers (nome, cpf, data_nascimento, telefone, sexo, status) "
+                        + "VALUES (?, ?, ?, ?, ?, 'ATIVO') ON CONFLICT (cpf) DO NOTHING RETURNING " + COLUMNS,
+                MAPPER, request.nome(), request.cpf(), Date.valueOf(request.dataNascimento()),
+                request.telefone(), request.sexo()).stream().findFirst();
+    }
+
+    public Optional<Customer> update(long id, CustomerRequests.Update request) {
         return jdbc.query("UPDATE customers SET nome = ?, data_nascimento = ?, telefone = ?, sexo = ?, status = ? "
                         + "WHERE id = ? RETURNING " + COLUMNS, MAPPER, request.nome(),
                 Date.valueOf(request.dataNascimento()), request.telefone(), request.sexo(), request.status().name(), id)
                 .stream().findFirst();
     }
 
-    List<Customer> findAll(CustomerStatus status) {
+    public List<Customer> findAll(CustomerStatus status) {
         if (status == null) {
             return jdbc.query("SELECT " + COLUMNS + " FROM customers ORDER BY id", MAPPER);
         }
@@ -45,7 +55,7 @@ class CustomerRepository {
                 MAPPER, status.name());
     }
 
-    Optional<Customer> findByCpf(String cpf) {
+    public Optional<Customer> findByCpf(String cpf) {
         return jdbc.query("SELECT " + COLUMNS + " FROM customers WHERE cpf = ?", MAPPER, cpf)
                 .stream().findFirst();
     }

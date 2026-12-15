@@ -1,0 +1,130 @@
+package com.example.customer.service;
+
+import com.example.customer.model.Customer;
+import com.example.customer.exception.CustomerException;
+import com.example.customer.repository.CustomerRepository;
+import com.example.customer.dto.CustomerRequests;
+import com.example.customer.crypto.CustomerCipher;
+import com.example.customer.dto.CustomerWriteEvent;
+import com.example.customer.exception.SubmissionUncertainException;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.UUID;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+
+@Service
+public class CustomerOperations {
+    public record OperationResponse(UUID operationId, String status, Long customerId, String codigo,
+                             String auditoria, String consulta) {}
+    record Pending(UUID id, String type, Long customerId, String payload, String status) {}
+
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate transactions;
+    private final CustomerRepository customers;
+    private final CustomerCipher cipher;
+    private final ObjectMapper json;
+
+    public CustomerOperations(JdbcTemplate jdbc, TransactionTemplate transactions, CustomerRepository customers,
+                       CustomerCipher cipher, ObjectMapper json) {
+        this.jdbc = jdbc;
+        this.transactions = transactions;
+        this.customers = customers;
+        this.cipher = cipher;
+        this.json = json;
+    }
+
+    public OperationResponse submit(String type, Long customerId, Object request, String subject) {
+        requireSubject(subject);
+        UUID id = UUID.randomUUID();
+        String encrypted;
+        try {
+            encrypted = cipher.encrypt(json.writeValueAsString(request), id.toString());
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Unable to serialize customer request", ex);
+        }
+        try {
+            transactions.executeWithoutResult(tx -> jdbc.update(
+                    "INSERT INTO customer_operations (id, subject, operation_type, target_id, payload) VALUES (?, ?, ?, ?, ?)",
+                    id, subject, type, customerId, encrypted));
+        } catch (DataAccessException | TransactionException ex) {
+            throw new SubmissionUncertainException(id, ex);
+        }
+        return new OperationResponse(id, "PENDING", null, null, "PENDING", path(id));
+    }
+
+    public OperationResponse get(UUID id, String subject) {
+        requireSubject(subject);
+        return jdbc.query("SELECT status, result_id, result_code, audit_status FROM customer_operations WHERE id=? AND subject=?",
+                (rs, n) -> new OperationResponse(id, rs.getString(1),
+                        rs.getObject(2, Long.class), rs.getString(3), rs.getString(4), path(id)),
+                id, subject).stream().findFirst()
+                .orElseThrow(() -> new CustomerException("OPERACAO_NAO_ENCONTRADA", 404));
+    }
+
+    public void process(UUID id) {
+        process(id, null);
+    }
+
+    public void process(CustomerWriteEvent event) {
+        process(event.operationId(), event);
+    }
+
+    private void process(UUID id, CustomerWriteEvent event) {
+        transactions.executeWithoutResult(tx -> {
+            var rows = jdbc.query("SELECT operation_type, target_id, payload, status FROM customer_operations WHERE id=? FOR UPDATE",
+                    (rs, n) -> new Pending(id, rs.getString(1), rs.getObject(2, Long.class),
+                            rs.getString(3), rs.getString(4)), id);
+            if (rows.isEmpty() || !"PENDING".equals(rows.get(0).status())) {
+                return;
+            }
+            Pending op = rows.get(0);
+            if (event != null && (!java.util.Objects.equals(op.type(), event.type())
+                    || !java.util.Objects.equals(op.customerId(), event.targetId())
+                    || !java.util.Objects.equals(op.payload(), event.payload()))) {
+                throw new IllegalStateException("Customer event does not match pending operation");
+            }
+            try {
+                String plaintext = cipher.decrypt(op.payload(), id.toString());
+                java.util.Optional<Customer> result;
+                String failure;
+                if ("CREATE".equals(op.type())) {
+                    result = customers.createIfAbsent(json.readValue(plaintext, CustomerRequests.Create.class));
+                    failure = "CPF_DUPLICADO";
+                } else if ("UPDATE".equals(op.type())) {
+                    result = customers.update(op.customerId(), json.readValue(plaintext, CustomerRequests.Update.class));
+                    failure = "CLIENTE_NAO_ENCONTRADO";
+                } else {
+                    throw new IllegalStateException("Unknown customer operation type");
+                }
+                if (result.isPresent()) {
+                    if (jdbc.update("UPDATE customer_cache_generation SET generation=generation+1 WHERE id=1") != 1) {
+                        throw new IllegalStateException("Customer cache generation row missing");
+                    }
+                    jdbc.update("UPDATE customer_operations SET status='SUCCEEDED', result_id=?, payload=NULL, "
+                            + "audit_status='PENDING', completed_at=now() WHERE id=?", result.get().id(), id);
+                } else {
+                    jdbc.update("UPDATE customer_operations SET status='FAILED', result_code=?, payload=NULL, "
+                            + "audit_status='NOT_REQUIRED', completed_at=now() WHERE id=?", failure, id);
+                }
+            } catch (JsonProcessingException ex) {
+                throw new IllegalStateException("Invalid encrypted customer operation", ex);
+            }
+        });
+    }
+
+    private static void requireSubject(String subject) {
+        if (subject == null || subject.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+    }
+
+    private static String path(UUID id) {
+        return "/customers/operations/" + id;
+    }
+}

@@ -43,6 +43,11 @@ try {
 
     $ddl = 'CREATE TABLE customers (id SERIAL PRIMARY KEY, nome VARCHAR(50) NOT NULL, cpf VARCHAR(11) NOT NULL UNIQUE, data_nascimento DATE NOT NULL, telefone VARCHAR(11) NOT NULL, sexo VARCHAR(9) NOT NULL, status VARCHAR(7) NOT NULL, data_criacao TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)'
     Invoke-Docker exec $pgId psql -U integration -d integration -v ON_ERROR_STOP=1 -c $ddl | Out-Null
+    $auxDdl = Get-Content -Raw (Join-Path $PSScriptRoot 'src\main\resources\customer-auxiliary-schema.sql')
+    for ($i = 0; $i -lt 2; $i++) {
+        $auxDdl | & docker exec -i $pgId psql -U integration -d integration -v ON_ERROR_STOP=1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Auxiliary schema application failed (exit $LASTEXITCODE)." }
+    }
     $pgPort = (Invoke-Docker port $pgId '5432/tcp') -replace '^.*:', ''
     $mongoPort = (Invoke-Docker port $mongoId '27017/tcp') -replace '^.*:', ''
     $env:CUSTOMER_TEST_JDBC_URL = "jdbc:postgresql://127.0.0.1:$pgPort/integration"

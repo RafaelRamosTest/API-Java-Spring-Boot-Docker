@@ -1,5 +1,8 @@
-package com.example.customer;
+package com.example.customer.repository;
 
+import com.example.customer.dto.CustomerRequests;
+import com.example.customer.model.Customer;
+import com.example.customer.model.CustomerStatus;
 import java.sql.Date;
 import java.sql.ResultSet;
 import java.time.LocalDate;

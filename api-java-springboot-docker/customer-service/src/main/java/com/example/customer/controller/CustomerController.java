@@ -1,5 +1,11 @@
-package com.example.customer;
+package com.example.customer.controller;
 
+import com.example.customer.dto.CustomerRequests;
+import com.example.customer.exception.CustomerException;
+import com.example.customer.model.Customer;
+import com.example.customer.model.CustomerStatus;
+import com.example.customer.service.CustomerOperations;
+import com.example.customer.service.CustomerService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
 import java.util.List;
@@ -14,26 +20,39 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 
 @RestController
 @RequestMapping("/customers")
 @Validated
 class CustomerController {
     private final CustomerService service;
+    private final CustomerOperations operations;
 
-    CustomerController(CustomerService service) {
+    CustomerController(CustomerService service, CustomerOperations operations) {
         this.service = service;
+        this.operations = operations;
     }
 
     @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
-    Customer create(@Valid @RequestBody CustomerRequests.Create request) {
-        return service.create(request);
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    CustomerOperations.OperationResponse create(@Valid @RequestBody CustomerRequests.Create request,
+                                                 @AuthenticationPrincipal Jwt jwt) {
+        return operations.submit("CREATE", null, request, jwt.getSubject());
     }
 
     @PutMapping("/{id}")
-    Customer update(@PathVariable @Positive long id, @Valid @RequestBody CustomerRequests.Update request) {
-        return service.update(id, request);
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    CustomerOperations.OperationResponse update(@PathVariable @Positive long id,
+            @Valid @RequestBody CustomerRequests.Update request, @AuthenticationPrincipal Jwt jwt) {
+        return operations.submit("UPDATE", id, request, jwt.getSubject());
+    }
+
+    @GetMapping("/operations/{operationId}")
+    CustomerOperations.OperationResponse operation(@PathVariable java.util.UUID operationId,
+                                                     @AuthenticationPrincipal Jwt jwt) {
+        return operations.get(operationId, jwt.getSubject());
     }
 
     @GetMapping

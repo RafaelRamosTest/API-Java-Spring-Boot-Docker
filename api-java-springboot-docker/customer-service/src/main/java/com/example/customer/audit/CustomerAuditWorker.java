@@ -1,0 +1,44 @@
+package com.example.customer.audit;
+
+import com.mongodb.MongoException;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+@Component
+class CustomerAuditWorker {
+    private static final Logger log = LoggerFactory.getLogger(CustomerAuditWorker.class);
+    private final JdbcTemplate jdbc;
+    private final CustomerAudit audit;
+
+    CustomerAuditWorker(JdbcTemplate jdbc, CustomerAudit audit) {
+        this.jdbc = jdbc;
+        this.audit = audit;
+    }
+
+    @Scheduled(fixedDelayString = "${CUSTOMER_AUDIT_INTERVAL_MS:5000}")
+    void reconcile() {
+        try {
+            var pending = jdbc.query("SELECT id, operation_type, result_id FROM customer_operations "
+                            + "WHERE status='SUCCEEDED' AND audit_status='PENDING' ORDER BY completed_at LIMIT 100",
+                    (rs, n) -> new AuditPending(rs.getObject(1, UUID.class), rs.getString(2), rs.getLong(3)));
+            for (AuditPending item : pending) {
+                try {
+                    audit.recordOperation(item.id().toString(), item.type(), item.customerId());
+                    jdbc.update("UPDATE customer_operations SET audit_status='CONFIRMED' WHERE id=?",
+                            item.id());
+                } catch (DataAccessException | MongoException ex) {
+                    log.warn("Customer audit not confirmed; it will be retried");
+                }
+            }
+        } catch (DataAccessException ex) {
+            log.warn("Customer audit reconciliation unavailable; it will be retried");
+        }
+    }
+
+    private record AuditPending(UUID id, String type, long customerId) {}
+}

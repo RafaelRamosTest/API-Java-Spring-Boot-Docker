@@ -55,6 +55,11 @@ try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
 [Convert]::ToBase64String($bytes)
 ```
 
+Configure também `CUSTOMER_ENCRYPTION_KEY` com outra chave exclusiva para os dados de
+clientes. Gere uma chave independente usando o mesmo procedimento e não reutilize a
+chave de atividades. Consulte [customer-service/README.md](customer-service/README.md)
+para os requisitos de armazenamento e configuração.
+
 Armazene a chave em um gerenciador de segredos e mantenha uma cópia segura. Todas as instâncias
 que compartilham Kafka e MongoDB devem usar a mesma chave; nunca a versione. Sem ela a aplicação
 não inicia e, se ela for perdida ou substituída, os títulos existentes não poderão ser lidos.
@@ -434,15 +439,22 @@ inicialização não altera usuários, senhas ou bancos de um volume já inicial
 O `customer-service` usa a tabela `customers` existente no PostgreSQL, sem criá-la ou alterá-la.
 Ela deve conter as colunas `id`, `nome`, `cpf`, `data_nascimento`, `telefone`, `sexo`, `status`
 e `data_criacao`, com `id` e `data_criacao` gerados pelo banco e uma restrição `UNIQUE` em
-`cpf`. As operações exigem um JWT válido com emissor e audiência do Auth0 configurados.
+`cpf`. Consulte [customer-service/README.md](customer-service/README.md) para a configuração
+adicional de infraestrutura e tabelas auxiliares. As operações exigem um JWT válido com
+emissor e audiência do Auth0 configurados.
 O acesso pelo gateway usa `http://localhost:8082`:
 
 | Método | Rota | Resultado |
 |---|---|---|
-| POST | `/customers` | Cadastra cliente como `ATIVO`; retorna 201. CPF duplicado retorna 409, mesmo em cadastro inativo. |
-| PUT | `/customers/{id}` | Substitui os dados editáveis e o status; retorna 200 ou 404 se não existir. O CPF não pode ser alterado. |
+| POST | `/customers` | Solicita a criação assíncrona de um cliente `ATIVO`. |
+| PUT | `/customers/{id}` | Solicita a alteração assíncrona dos dados editáveis e do status. O CPF não pode ser alterado. |
 | GET | `/customers` | Lista ativos e inativos. Opcionalmente filtre por `?status=ATIVO` ou `?status=INATIVO`. |
 | POST | `/customers/consultas` | Consulta por CPF no corpo; retorna 200 para ativo, 409 para cadastro inativo ou 404 se não existir. |
+| GET | `/customers/operations/{operationId}` | Consulta o resultado de uma operação solicitada pelo usuário autenticado. |
+
+As escritas retornam um identificador de operação, não a confirmação de persistência no
+PostgreSQL. Consulte a operação para acompanhar o resultado, inclusive erros como CPF
+duplicado. Os dados de clientes continuam compartilhados entre usuários autenticados.
 
 Todos os campos são obrigatórios: nome não vazio com até 50 caracteres; CPF e telefone com
 exatamente 11 dígitos, informados como texto; data de nascimento em `dd/MM/aaaa`; e sexo não
@@ -470,17 +482,8 @@ curl.exe -X POST "http://localhost:8082/customers/consultas" `
   -d '{\"cpf\":\"12345678901\"}'
 ```
 
-A criação, alteração, listagem e consulta encontrada registram auditoria na coleção MongoDB
-`customer_audit`, com operação, ID do cliente quando aplicável e horário, sem CPF ou outros
-dados cadastrais. Requisições inválidas e consultas não encontradas não geram eventos.
-PostgreSQL e MongoDB não compartilham transação: se a auditoria falhar após uma criação ou
-alteração, a API retorna 503 `AUDITORIA_INDISPONIVEL` com `gravacaoConfirmada=true` e
-`customerId`. Verifique o cadastro antes de tentar novamente; não há reconciliação automática
-da auditoria. Para falhas de auditoria em leituras, `gravacaoConfirmada` é `false`.
-
-Para executar o teste de integração de clientes no Windows, use
-`.\customer-service\run-real-databases-test.ps1`. Ele cria e remove containers temporários
-isolados de PostgreSQL e MongoDB; não utiliza os bancos configurados no `.env`.
+Consulte [customer-service/README.md](customer-service/README.md) para detalhes de
+auditoria, consistência, falhas e execução.
 
 ### Limitação de requisições
 
