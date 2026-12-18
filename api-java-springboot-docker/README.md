@@ -419,6 +419,13 @@ O Redis é destinado somente ao desenvolvimento local: não possui autenticaçã
 `6379` é publicada apenas em `127.0.0.1` e seus dados não são persistidos em volume. Outros
 containers na mesma rede Docker também podem acessá-lo; não use essa configuração em produção.
 
+Kafka e ZooKeeper usam os volumes nomeados `kafka-data`, `zookeeper-data` e
+`zookeeper-log`. Eles preservam tópicos e metadados ao recriar os containers; não
+execute `docker compose down -v` se precisar mantê-los. Esses volumes não substituem
+backup ou replicação. Na primeira utilização dos volumes, dados armazenados apenas
+nos containers anteriores não são migrados: crie novamente os tópicos necessários,
+incluindo `customer-writes-v1` conforme o README do Customer.
+
 O serviço de clientes usa o PostgreSQL instalado na máquina hospedeira; o `activity-service`
 continua usando MongoDB. Configure `POSTGRES_JDBC_URL`, `POSTGRES_USER`, `POSTGRES_PASSWORD` e
 `CUSTOMER_MONGODB_URI` no `.env`. No Compose, a URL JDBC deve usar `host.docker.internal`
