@@ -17,6 +17,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class CustomerService {
+    public record CustomerPage(long total, int pagina, List<Customer> cadastros) {}
+
     private final CustomerRepository repository;
     private final CustomerAudit audit;
     private final TransactionTemplate transactions;
@@ -58,14 +60,14 @@ public class CustomerService {
         return customer;
     }
 
-    public List<Customer> list(CustomerStatus status) {
-        List<Customer> customers = cache.list(status);
+    public CustomerPage list(CustomerStatus status, int pagina) {
+        var page = cache.page(status, pagina);
         audit("LIST", null, false);
-        return customers;
+        return new CustomerPage(page.total(), pagina, page.cadastros());
     }
 
     public Customer findByCpf(String cpf) {
-        Customer customer = repository.findByCpf(cpf)
+        Customer customer = cache.findByCpf(cpf)
                 .orElseThrow(() -> new CustomerException("CLIENTE_NAO_ENCONTRADO", 404));
         audit("CONSULT", customer.id(), false);
         if (customer.status() == CustomerStatus.INATIVO) {

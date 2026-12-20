@@ -8,7 +8,6 @@ import com.example.customer.service.CustomerOperations;
 import com.example.customer.service.CustomerService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
-import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -36,17 +35,17 @@ class CustomerController {
     }
 
     @PostMapping
-    @ResponseStatus(HttpStatus.ACCEPTED)
-    CustomerOperations.OperationResponse create(@Valid @RequestBody CustomerRequests.Create request,
+    @ResponseStatus(HttpStatus.OK)
+    CustomerOperations.SubmissionResponse create(@Valid @RequestBody CustomerRequests.CreateInput request,
                                                  @AuthenticationPrincipal Jwt jwt) {
-        return operations.submit("CREATE", null, request, jwt.getSubject());
+        return operations.submit("CREATE", null, request.toOperation(), jwt.getSubject());
     }
 
     @PutMapping("/{id}")
-    @ResponseStatus(HttpStatus.ACCEPTED)
-    CustomerOperations.OperationResponse update(@PathVariable @Positive long id,
-            @Valid @RequestBody CustomerRequests.Update request, @AuthenticationPrincipal Jwt jwt) {
-        return operations.submit("UPDATE", id, request, jwt.getSubject());
+    @ResponseStatus(HttpStatus.OK)
+    CustomerOperations.SubmissionResponse update(@PathVariable @Positive long id,
+            @Valid @RequestBody CustomerRequests.UpdateInput request, @AuthenticationPrincipal Jwt jwt) {
+        return operations.submit("UPDATE", id, request.toOperation(), jwt.getSubject());
     }
 
     @GetMapping("/operations/{operationId}")
@@ -56,9 +55,10 @@ class CustomerController {
     }
 
     @GetMapping
-    List<Customer> list(@RequestParam(required = false) String status) {
+    CustomerService.CustomerPage list(@RequestParam(required = false) String status,
+                                      @RequestParam(defaultValue = "1") @Positive int pagina) {
         if (status == null) {
-            return service.list(null);
+            return service.list(null, pagina);
         }
         CustomerStatus parsed;
         try {
@@ -66,7 +66,7 @@ class CustomerController {
         } catch (IllegalArgumentException ex) {
             throw new CustomerException("DADOS_INVALIDOS", 400);
         }
-        return service.list(parsed);
+        return service.list(parsed, pagina);
     }
 
     @PostMapping("/consultas")

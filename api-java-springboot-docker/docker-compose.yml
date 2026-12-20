@@ -87,6 +87,14 @@ services:
       - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
       - activity-service
+
+  customer-gateway:
+    image: nginx:1.28-alpine
+    ports:
+      - "127.0.0.1:8083:80"
+    volumes:
+      - ./gateway/customer-nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
       - customer-service
 
   customer-service:

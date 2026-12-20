@@ -19,7 +19,6 @@ import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -43,14 +42,11 @@ class CustomerRealDatabasesTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired MongoTemplate mongo;
     @Autowired CustomerOperations operations;
-    @MockBean StringRedisTemplate redis;
+    @Autowired StringRedisTemplate redis;
     @MockBean KafkaTemplate<String, String> kafka;
 
     @BeforeEach
-    @SuppressWarnings("unchecked")
     void isolateExternalServices() {
-        ValueOperations<String, String> values = mock(ValueOperations.class);
-        when(redis.opsForValue()).thenReturn(values);
         lenient().when(kafka.send(anyString(), anyString(), anyString()))
                 .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
     }
@@ -61,6 +57,11 @@ class CustomerRealDatabasesTest {
         registry.add("spring.datasource.username", () -> required("CUSTOMER_TEST_PG_USER"));
         registry.add("spring.datasource.password", () -> required("CUSTOMER_TEST_PG_PASSWORD"));
         registry.add("spring.data.mongodb.uri", () -> required("CUSTOMER_TEST_MONGO_URI"));
+        registry.add("spring.data.redis.host", () -> "127.0.0.1");
+        registry.add("spring.data.redis.port", () -> required("CUSTOMER_TEST_REDIS_PORT"));
+        registry.add("spring.data.redis.password", () -> "");
+        registry.add("spring.data.redis.ssl.enabled", () -> "false");
+        registry.add("spring.data.redis.database", () -> "0");
     }
 
     private static String required(String name) {
@@ -80,6 +81,13 @@ class CustomerRealDatabasesTest {
         assertNotNull(created.dataCriacao());
         assertEquals(CustomerStatus.ATIVO, created.status());
         assertEquals(created, service.findByCpf(create.cpf()));
+        assertEquals(created, service.findByCpf(create.cpf()));
+        Set<String> cpfKeys = redis.keys("customer:cpf:v1:*");
+        assertNotNull(cpfKeys);
+        assertEquals(1, cpfKeys.size());
+        String cpfKey = cpfKeys.iterator().next();
+        assertFalse(cpfKey.contains(create.cpf()));
+        assertFalse(redis.opsForValue().get(cpfKey).contains(create.cpf()));
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM customers WHERE id = ?", Integer.class, created.id()));
 
         CustomerException duplicate = assertThrows(CustomerException.class, () -> service.create(create));
@@ -100,8 +108,15 @@ class CustomerRealDatabasesTest {
         assertEquals(update.telefone(), updated.telefone());
         assertEquals(update.sexo(), updated.sexo());
         assertEquals(CustomerStatus.INATIVO, updated.status());
-        assertEquals(List.of(updated), service.list(CustomerStatus.INATIVO));
-        assertTrue(service.list(CustomerStatus.ATIVO).isEmpty());
+        assertTrue(service.list(CustomerStatus.ATIVO, 1).cadastros().isEmpty());
+        var page = service.list(CustomerStatus.INATIVO, 1);
+        assertEquals(1, page.total());
+        assertEquals(1, page.pagina());
+        assertEquals(List.of(updated), page.cadastros());
+        assertEquals(page, service.list(CustomerStatus.INATIVO, 1));
+        Set<String> pageKeys = redis.keys("customer:page:v1:*");
+        assertNotNull(pageKeys);
+        assertEquals(2, pageKeys.size());
         CustomerException inactive = assertThrows(CustomerException.class, () -> service.findByCpf(create.cpf()));
         assertEquals("CADASTRO_INATIVO", inactive.code());
         assertEquals(409, inactive.status());
@@ -112,10 +127,10 @@ class CustomerRealDatabasesTest {
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM customers", Integer.class));
 
         List<Document> events = mongo.getCollection("customer_audit").find().into(new java.util.ArrayList<>());
-        assertEquals(6, events.size());
+        assertEquals(8, events.size());
         var counts = events.stream().collect(java.util.stream.Collectors.groupingBy(
                 event -> event.getString("operation"), java.util.stream.Collectors.counting()));
-        assertEquals(java.util.Map.of("CREATE", 1L, "CONSULT", 2L, "UPDATE", 1L, "LIST", 2L), counts);
+        assertEquals(java.util.Map.of("CREATE", 1L, "CONSULT", 3L, "UPDATE", 1L, "LIST", 3L), counts);
         for (Document event : events) {
             assertTrue(Set.of("_id", "_class", "operation", "customerId", "timestamp").containsAll(event.keySet()));
             assertNotNull(event.getDate("timestamp"));
@@ -134,6 +149,9 @@ class CustomerRealDatabasesTest {
                 LocalDate.of(1990, 3, 5), "11912345678", "Feminino");
         var first = operations.submit("CREATE", null, asynchronous, "owner");
         var second = operations.submit("CREATE", null, asynchronous, "another-owner");
+        assertTrue(first.id() > 0);
+        assertTrue(second.id() > 0);
+        assertNotEquals(first.id(), second.id());
         String stored = jdbc.queryForObject("SELECT payload FROM customer_operations WHERE id=?", String.class,
                 first.operationId());
         assertNotNull(stored);
@@ -156,6 +174,11 @@ class CustomerRealDatabasesTest {
         var secondResult = operations.get(second.operationId(), "another-owner");
         assertEquals(Set.of("SUCCEEDED", "FAILED"),
                 new java.util.HashSet<>(List.of(firstResult.status(), secondResult.status())));
+        if ("SUCCEEDED".equals(firstResult.status())) {
+            assertEquals(first.id(), firstResult.customerId());
+        } else {
+            assertEquals(second.id(), secondResult.customerId());
+        }
         assertEquals("CPF_DUPLICADO", firstResult.codigo() == null ? secondResult.codigo() : firstResult.codigo());
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM customers WHERE cpf=?", Integer.class,
                 asynchronous.cpf()));

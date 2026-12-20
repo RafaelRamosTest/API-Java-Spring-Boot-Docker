@@ -62,14 +62,21 @@ class GatewayTest(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             cls.port = sock.getsockname()[1]
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            cls.customer_port = sock.getsockname()[1]
         config = (HERE / "nginx.conf").read_text(encoding="utf-8")
         config = config.replace("listen 80;", f"listen 127.0.0.1:{cls.port};")
         config = config.replace("http://activity-service:8080/", f"http://127.0.0.1:{cls.backend.server_port}/")
-        config = config.replace("http://customer-service:8080", f"http://127.0.0.1:{cls.customer_backend.server_port}")
         (cls.root / "conf" / "gateway.conf").write_text(config, encoding="utf-8")
+        customer_config = (HERE / "customer-nginx.conf").read_text(encoding="utf-8")
+        customer_config = customer_config.replace("listen 80;", f"listen 127.0.0.1:{cls.customer_port};")
+        customer_config = customer_config.replace("http://customer-service:8080",
+                                                  f"http://127.0.0.1:{cls.customer_backend.server_port}")
+        (cls.root / "conf" / "customer-gateway.conf").write_text(customer_config, encoding="utf-8")
         (cls.root / "conf" / "nginx.conf").write_text(
             "daemon off;\nworker_processes 1;\nevents { worker_connections 1024; }\n"
-            "http { include gateway.conf; }\n", encoding="utf-8"
+            "http { include gateway.conf; include customer-gateway.conf; }\n", encoding="utf-8"
         )
         cls.args = [cls.binary, "-p", str(cls.root) + os.sep, "-c", "conf\\nginx.conf" if os.name == "nt" else "conf/nginx.conf"]
         try:
@@ -105,9 +112,10 @@ class GatewayTest(unittest.TestCase):
             cls.customer_backend.server_close()
         shutil.rmtree(cls.root)
 
-    def request(self, path, source, headers=None):
+    def request(self, path, source, headers=None, customer=False):
         conn = http.client.HTTPConnection(
-            "127.0.0.1", self.port, timeout=5, source_address=(source, 0)
+            "127.0.0.1", self.customer_port if customer else self.port,
+            timeout=5, source_address=(source, 0)
         )
         try:
             conn.request("GET", path, headers=headers or {})
@@ -176,11 +184,11 @@ class GatewayTest(unittest.TestCase):
         start = time.monotonic()
         for path in ("/customers", "/customers/123", "/customers/operations/abc",
                      "/%63ustomers", "/customers;v=1/123") * 20:
-            status, _, body = self.request(path, ip)
+            status, _, body = self.request(path, ip, customer=True)
             self.assertEqual(200, status, path)
             self.assertEqual(b"customer-service", body)
         for _ in range(50):
-            status, headers, _ = self.request("/customers/123", ip)
+            status, headers, _ = self.request("/customers/123", ip, customer=True)
             if status == 429:
                 self.assertEqual("1", headers["Retry-After"])
                 self.assertLessEqual(time.monotonic() - start, 30)
@@ -188,7 +196,11 @@ class GatewayTest(unittest.TestCase):
             self.assertEqual(200, status)
         else:
             self.fail("customer quota was not exhausted")
-        self.assertNotEqual(b"customer-service", self.request("/customers-other", ip)[2])
+        self.assertEqual(404, self.request("/customers-other", ip, customer=True)[0])
+
+    def test_gateways_do_not_forward_each_others_routes(self):
+        self.assertEqual(404, self.request("/customers/123", "127.0.0.9")[0])
+        self.assertEqual(404, self.request("/activities", "127.0.0.9", customer=True)[0])
 
 
 if __name__ == "__main__":

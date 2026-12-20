@@ -449,23 +449,25 @@ e `data_criacao`, com `id` e `data_criacao` gerados pelo banco e uma restrição
 `cpf`. Consulte [customer-service/README.md](customer-service/README.md) para a configuração
 adicional de infraestrutura e tabelas auxiliares. As operações exigem um JWT válido com
 emissor e audiência do Auth0 configurados.
-O acesso pelo gateway usa `http://localhost:8082`:
+O acesso pelo gateway de customers usa `http://localhost:8083`:
 
 | Método | Rota | Resultado |
 |---|---|---|
 | POST | `/customers` | Solicita a criação assíncrona de um cliente `ATIVO`. |
 | PUT | `/customers/{id}` | Solicita a alteração assíncrona dos dados editáveis e do status. O CPF não pode ser alterado. |
-| GET | `/customers` | Lista ativos e inativos. Opcionalmente filtre por `?status=ATIVO` ou `?status=INATIVO`. |
+| GET | `/customers` | Retorna 10 cadastros por pagina, com total e pagina. Use `?pagina=1` (padrao) e opcionalmente `&status=ATIVO` ou `&status=INATIVO`. |
 | POST | `/customers/consultas` | Consulta por CPF no corpo; retorna 200 para ativo, 409 para cadastro inativo ou 404 se não existir. |
 | GET | `/customers/operations/{operationId}` | Consulta o resultado de uma operação solicitada pelo usuário autenticado. |
 
 As escritas retornam um identificador de operação, não a confirmação de persistência no
 PostgreSQL. Consulte a operação para acompanhar o resultado, inclusive erros como CPF
 duplicado. Os dados de clientes continuam compartilhados entre usuários autenticados.
+As consultas paginadas e por CPF usam caches Redis separados; em caso de falha do Redis,
+consultam o PostgreSQL. A auditoria continua sendo registrada em cada consulta.
 
 Todos os campos são obrigatórios: nome não vazio com até 50 caracteres; CPF e telefone com
-exatamente 11 dígitos, informados como texto; data de nascimento em `dd/MM/aaaa`; e sexo não
-vazio com até 9 caracteres. A alteração recebe os mesmos campos, exceto CPF, mais `status`
+exatamente 11 dígitos, informados como texto; data de nascimento em `dd/MM/aaaa`; e sexo
+exatamente `Feminino` ou `Masculino`. A alteração recebe os mesmos campos, exceto CPF, mais `status`
 (`ATIVO` ou `INATIVO`). O cadastro não recebe `status`. Por exemplo:
 
 ```json
@@ -484,7 +486,7 @@ A API retorna 400 para dados inválidos. Os erros de cliente incluem `codigo` e 
 Exemplo de consulta no PowerShell, com `$token` contendo o JWT:
 
 ```powershell
-curl.exe -X POST "http://localhost:8082/customers/consultas" `
+curl.exe -X POST "http://localhost:8083/customers/consultas" `
   -H "Authorization: Bearer $token" -H "Content-Type: application/json" `
   -d '{\"cpf\":\"12345678901\"}'
 ```
@@ -494,8 +496,9 @@ auditoria, consistência, falhas e execução.
 
 ### Limitação de requisições
 
-O Compose encaminha o tráfego HTTP pelo Nginx, sem publicar a porta HTTP do serviço diretamente.
-O gateway limita cada endereço de origem a 10 requisições por minuto em `/auth/token` e
+O Compose usa gateways Nginx separados para activities (`8082`) e customers (`8083`),
+sem publicar as portas HTTP dos serviços diretamente. Cada gateway depende somente do seu serviço.
+Os gateways limitam cada endereço de origem a 10 requisições por minuto em `/auth/token` e
 100 por minuto, separadamente, em `/activities` e `/customers` e suas subrotas. Os limites permitem rajadas e são repostos
 gradualmente; ao ultrapassá-los, o gateway retorna HTTP 429 com `Retry-After` indicativo,
 sem garantia de disponibilidade após a espera. No perfil

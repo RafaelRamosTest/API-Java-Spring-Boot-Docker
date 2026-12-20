@@ -33,6 +33,13 @@ public class CustomerRepository {
                 request.telefone(), request.sexo());
     }
 
+    public Optional<Customer> createIfAbsent(long id, CustomerRequests.Create request) {
+        return jdbc.query("INSERT INTO customers (id, nome, cpf, data_nascimento, telefone, sexo, status) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, 'ATIVO') ON CONFLICT (cpf) DO NOTHING RETURNING " + COLUMNS,
+                MAPPER, id, request.nome(), request.cpf(), Date.valueOf(request.dataNascimento()),
+                request.telefone(), request.sexo()).stream().findFirst();
+    }
+
     public Optional<Customer> createIfAbsent(CustomerRequests.Create request) {
         return jdbc.query("INSERT INTO customers (nome, cpf, data_nascimento, telefone, sexo, status) "
                         + "VALUES (?, ?, ?, ?, ?, 'ATIVO') ON CONFLICT (cpf) DO NOTHING RETURNING " + COLUMNS,
@@ -47,12 +54,24 @@ public class CustomerRepository {
                 .stream().findFirst();
     }
 
-    public List<Customer> findAll(CustomerStatus status) {
+    public long count(CustomerStatus status) {
         if (status == null) {
-            return jdbc.query("SELECT " + COLUMNS + " FROM customers ORDER BY id", MAPPER);
+            Long count = jdbc.queryForObject("SELECT count(*) FROM customers", Long.class);
+            return count == null ? 0 : count;
         }
-        return jdbc.query("SELECT " + COLUMNS + " FROM customers WHERE status = ? ORDER BY id",
-                MAPPER, status.name());
+        Long count = jdbc.queryForObject("SELECT count(*) FROM customers WHERE status = ?", Long.class,
+                status.name());
+        return count == null ? 0 : count;
+    }
+
+    public List<Customer> findPage(CustomerStatus status, int page, int pageSize) {
+        long offset = (long) page * pageSize;
+        if (status == null) {
+            return jdbc.query("SELECT " + COLUMNS + " FROM customers ORDER BY id LIMIT ? OFFSET ?",
+                    MAPPER, pageSize, offset);
+        }
+        return jdbc.query("SELECT " + COLUMNS + " FROM customers WHERE status = ? ORDER BY id LIMIT ? OFFSET ?",
+                MAPPER, status.name(), pageSize, offset);
     }
 
     public Optional<Customer> findByCpf(String cpf) {

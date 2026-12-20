@@ -77,4 +77,18 @@ class CustomerRepositoryTest {
         assertEquals(timestamp, result.dataCriacao());
         assertEquals(CustomerStatus.ATIVO, result.status());
     }
+
+    @Test
+    void countsFilteredCustomersAndReturnsOnlyRequestedPage() {
+        when(jdbc.queryForObject("SELECT count(*) FROM customers WHERE status = ?", Long.class, "INATIVO"))
+                .thenReturn(15L);
+        assertEquals(15L, repository.count(CustomerStatus.INATIVO));
+
+        when(jdbc.query(anyString(), any(RowMapper.class), eq("INATIVO"), eq(10), eq(20L)))
+                .thenReturn(List.of());
+        assertTrue(repository.findPage(CustomerStatus.INATIVO, 2, 10).isEmpty());
+
+        verify(jdbc).query(contains("WHERE status = ? ORDER BY id LIMIT ? OFFSET ?"),
+                any(RowMapper.class), eq("INATIVO"), eq(10), eq(20L));
+    }
 }

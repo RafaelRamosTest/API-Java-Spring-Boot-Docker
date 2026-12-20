@@ -44,10 +44,14 @@ class CustomerOperationsTest {
 
     @Test
     void encryptsPendingRequestAndUsesSubject() throws Exception {
+        when(jdbc.queryForObject(contains("pg_get_serial_sequence"), eq(Long.class))).thenReturn(7L);
         var result = operations.submit("CREATE", null, create, "owner");
         var args = org.mockito.ArgumentCaptor.forClass(Object.class);
         verify(jdbc).update(contains("INSERT INTO customer_operations"), eq(result.operationId()),
-                eq("owner"), eq("CREATE"), isNull(), args.capture());
+                eq("owner"), eq("CREATE"), eq(7L), args.capture());
+        assertEquals(7L, result.id());
+        assertEquals("Cadastro em andamento. Em alguns instantes será concluído e poderá consultar",
+                result.message());
         String encrypted = (String) args.getValue();
         assertFalse(encrypted.contains(create.cpf()));
         assertEquals(create, json.readValue(cipher.decrypt(encrypted, result.operationId().toString()),
@@ -77,8 +81,8 @@ class CustomerOperationsTest {
     @Test
     void duplicateIsDefinitiveAndDoesNotAdvanceCacheGeneration() throws Exception {
         UUID id = UUID.randomUUID();
-        stubPending(id, "CREATE", null, cipher.encrypt(json.writeValueAsString(create), id.toString()), "PENDING");
-        when(repository.createIfAbsent(create)).thenReturn(Optional.empty());
+        stubPending(id, "CREATE", 7L, cipher.encrypt(json.writeValueAsString(create), id.toString()), "PENDING");
+        when(repository.createIfAbsent(7L, create)).thenReturn(Optional.empty());
         operations.process(id);
         verify(jdbc).update(contains("status='FAILED'"), eq("CPF_DUPLICADO"), eq(id));
         verify(jdbc, never()).update(contains("generation=generation+1"));
@@ -88,14 +92,46 @@ class CustomerOperationsTest {
     @Test
     void successfulWriteAndStatusCommitTogether() throws Exception {
         UUID id = UUID.randomUUID();
+        stubPending(id, "CREATE", 7L, cipher.encrypt(json.writeValueAsString(create), id.toString()), "PENDING");
+        var customer = new Customer(7, create.nome(), create.cpf(), create.dataNascimento(), create.telefone(),
+                create.sexo(), CustomerStatus.ATIVO, OffsetDateTime.now());
+        when(repository.createIfAbsent(7L, create)).thenReturn(Optional.of(customer));
+        when(jdbc.update(contains("generation=generation+1"))).thenReturn(1);
+        operations.process(id);
+        verify(jdbc).update(contains("status='SUCCEEDED'"), eq(7L), eq(id));
+        verify(manager).commit(any());
+    }
+
+    @Test
+    void processesLegacyCreateWithoutReservedId() throws Exception {
+        UUID id = UUID.randomUUID();
         stubPending(id, "CREATE", null, cipher.encrypt(json.writeValueAsString(create), id.toString()), "PENDING");
         var customer = new Customer(7, create.nome(), create.cpf(), create.dataNascimento(), create.telefone(),
                 create.sexo(), CustomerStatus.ATIVO, OffsetDateTime.now());
         when(repository.createIfAbsent(create)).thenReturn(Optional.of(customer));
         when(jdbc.update(contains("generation=generation+1"))).thenReturn(1);
+
         operations.process(id);
+
+        verify(repository).createIfAbsent(create);
         verify(jdbc).update(contains("status='SUCCEEDED'"), eq(7L), eq(id));
-        verify(manager).commit(any());
+    }
+
+    @Test
+    void processesPreviouslyAcceptedLegacySexValue() throws Exception {
+        UUID id = UUID.randomUUID();
+        var legacy = new CustomerRequests.Create(create.nome(), create.cpf(), create.dataNascimento(),
+                create.telefone(), "Outro");
+        stubPending(id, "CREATE", 7L, cipher.encrypt(json.writeValueAsString(legacy), id.toString()), "PENDING");
+        var customer = new Customer(7, legacy.nome(), legacy.cpf(), legacy.dataNascimento(), legacy.telefone(),
+                legacy.sexo(), CustomerStatus.ATIVO, OffsetDateTime.now());
+        when(repository.createIfAbsent(7L, legacy)).thenReturn(Optional.of(customer));
+        when(jdbc.update(contains("generation=generation+1"))).thenReturn(1);
+
+        operations.process(id);
+
+        verify(repository).createIfAbsent(7L, legacy);
+        verify(jdbc).update(contains("status='SUCCEEDED'"), eq(7L), eq(id));
     }
 
     @Test
@@ -142,8 +178,8 @@ class CustomerOperationsTest {
     @Test
     void failedDomainWriteRollsBackOperation() throws Exception {
         UUID id = UUID.randomUUID();
-        stubPending(id, "CREATE", null, cipher.encrypt(json.writeValueAsString(create), id.toString()), "PENDING");
-        when(repository.createIfAbsent(create)).thenThrow(new DataAccessResourceFailureException("database"));
+        stubPending(id, "CREATE", 7L, cipher.encrypt(json.writeValueAsString(create), id.toString()), "PENDING");
+        when(repository.createIfAbsent(7L, create)).thenThrow(new DataAccessResourceFailureException("database"));
         assertThrows(DataAccessResourceFailureException.class, () -> operations.process(id));
         verify(manager).rollback(any());
         verify(manager, never()).commit(any());

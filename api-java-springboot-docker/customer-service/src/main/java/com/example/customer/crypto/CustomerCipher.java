@@ -5,6 +5,7 @@ import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.Base64;
 import javax.crypto.Cipher;
+import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.beans.factory.annotation.Value;
@@ -13,6 +14,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class CustomerCipher {
     private final SecretKeySpec key;
+    private final SecretKeySpec cacheKey;
     private final SecureRandom random = new SecureRandom();
 
     public CustomerCipher(@Value("${app.customer.crypto-key}") String encodedKey) {
@@ -26,6 +28,22 @@ public class CustomerCipher {
             throw new IllegalArgumentException("CUSTOMER_ENCRYPTION_KEY must be base64-encoded 32-byte key");
         }
         key = new SecretKeySpec(bytes, "AES");
+        cacheKey = new SecretKeySpec(hmac(new SecretKeySpec(bytes, "HmacSHA256"),
+                "customer-cache-cpf-key:v1"), "HmacSHA256");
+    }
+
+    public String cacheCpfKey(String cpf) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(hmac(cacheKey, cpf));
+    }
+
+    private static byte[] hmac(SecretKeySpec secret, String value) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(secret);
+            return mac.doFinal(value.getBytes(StandardCharsets.UTF_8));
+        } catch (GeneralSecurityException ex) {
+            throw new IllegalStateException("Customer cache key generation failed", ex);
+        }
     }
 
     public String encrypt(String plaintext, String context) {

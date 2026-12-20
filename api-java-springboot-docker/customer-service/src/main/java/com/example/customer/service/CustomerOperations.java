@@ -8,6 +8,7 @@ import com.example.customer.crypto.CustomerCipher;
 import com.example.customer.dto.CustomerWriteEvent;
 import com.example.customer.exception.SubmissionUncertainException;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.UUID;
 import org.springframework.dao.DataAccessException;
@@ -20,8 +21,9 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class CustomerOperations {
-    public record OperationResponse(UUID operationId, String status, Long customerId, String codigo,
-                             String auditoria, String consulta) {}
+    public record SubmissionResponse(Long id, String message, UUID operationId) {}
+    public record OperationResponse(UUID operationId, String status, Long customerId,
+                                    @JsonInclude(JsonInclude.Include.NON_NULL) String codigo) {}
     record Pending(UUID id, String type, Long customerId, String payload, String status) {}
 
     private final JdbcTemplate jdbc;
@@ -39,7 +41,7 @@ public class CustomerOperations {
         this.json = json;
     }
 
-    public OperationResponse submit(String type, Long customerId, Object request, String subject) {
+    public SubmissionResponse submit(String type, Long customerId, Object request, String subject) {
         requireSubject(subject);
         UUID id = UUID.randomUUID();
         String encrypted;
@@ -48,21 +50,33 @@ public class CustomerOperations {
         } catch (JsonProcessingException ex) {
             throw new IllegalStateException("Unable to serialize customer request", ex);
         }
+        Long requestedCustomerId = customerId;
         try {
-            transactions.executeWithoutResult(tx -> jdbc.update(
-                    "INSERT INTO customer_operations (id, subject, operation_type, target_id, payload) VALUES (?, ?, ?, ?, ?)",
-                    id, subject, type, customerId, encrypted));
+            customerId = transactions.execute(tx -> {
+                Long targetId = requestedCustomerId;
+                if ("CREATE".equals(type)) {
+                    targetId = jdbc.queryForObject(
+                            "SELECT nextval(pg_get_serial_sequence('customers', 'id'))", Long.class);
+                }
+                jdbc.update(
+                        "INSERT INTO customer_operations (id, subject, operation_type, target_id, payload) VALUES (?, ?, ?, ?, ?)",
+                        id, subject, type, targetId, encrypted);
+                return targetId;
+            });
         } catch (DataAccessException | TransactionException ex) {
             throw new SubmissionUncertainException(id, ex);
         }
-        return new OperationResponse(id, "PENDING", null, null, "PENDING", path(id));
+        String message = "CREATE".equals(type)
+                ? "Cadastro em andamento. Em alguns instantes será concluído e poderá consultar"
+                : "Atualização em andamento. Em alguns instantes será concluído e poderá consultar";
+        return new SubmissionResponse(customerId, message, id);
     }
 
     public OperationResponse get(UUID id, String subject) {
         requireSubject(subject);
-        return jdbc.query("SELECT status, result_id, result_code, audit_status FROM customer_operations WHERE id=? AND subject=?",
+        return jdbc.query("SELECT status, result_id, result_code FROM customer_operations WHERE id=? AND subject=?",
                 (rs, n) -> new OperationResponse(id, rs.getString(1),
-                        rs.getObject(2, Long.class), rs.getString(3), rs.getString(4), path(id)),
+                        rs.getObject(2, Long.class), rs.getString(3)),
                 id, subject).stream().findFirst()
                 .orElseThrow(() -> new CustomerException("OPERACAO_NAO_ENCONTRADA", 404));
     }
@@ -94,7 +108,10 @@ public class CustomerOperations {
                 java.util.Optional<Customer> result;
                 String failure;
                 if ("CREATE".equals(op.type())) {
-                    result = customers.createIfAbsent(json.readValue(plaintext, CustomerRequests.Create.class));
+                    CustomerRequests.Create request = json.readValue(plaintext, CustomerRequests.Create.class);
+                    result = op.customerId() == null
+                            ? customers.createIfAbsent(request)
+                            : customers.createIfAbsent(op.customerId(), request);
                     failure = "CPF_DUPLICADO";
                 } else if ("UPDATE".equals(op.type())) {
                     result = customers.update(op.customerId(), json.readValue(plaintext, CustomerRequests.Update.class));
@@ -124,7 +141,4 @@ public class CustomerOperations {
         }
     }
 
-    private static String path(UUID id) {
-        return "/customers/operations/" + id;
-    }
 }

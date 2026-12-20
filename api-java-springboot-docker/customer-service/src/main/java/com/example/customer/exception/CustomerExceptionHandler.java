@@ -1,6 +1,7 @@
 package com.example.customer.exception;
 
 import jakarta.validation.ConstraintViolationException;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
@@ -19,6 +20,8 @@ class CustomerExceptionHandler {
 
     record ErrorResponse(String codigo, String mensagem, Boolean gravacaoConfirmada, Long customerId) {
     }
+
+    record ValidationErrorResponse(String mensagem) {}
 
     @ExceptionHandler(CustomerException.class)
     ResponseEntity<ErrorResponse> customer(CustomerException ex) {
@@ -54,9 +57,40 @@ class CustomerExceptionHandler {
 
     @ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class,
             MethodArgumentTypeMismatchException.class, ConstraintViolationException.class})
-    ResponseEntity<ErrorResponse> invalid(Exception ex) {
-        return ResponseEntity.badRequest().body(new ErrorResponse("DADOS_INVALIDOS",
-                "Dados informados invalidos.", null, null));
+    ResponseEntity<ValidationErrorResponse> invalid(Exception ex) {
+        String field = null;
+        if (ex instanceof MethodArgumentNotValidException validation) {
+            field = validation.getBindingResult().getFieldErrors().stream()
+                    .map(org.springframework.validation.FieldError::getField)
+                    .findFirst().orElse(null);
+        } else if (ex instanceof MethodArgumentTypeMismatchException mismatch) {
+            field = mismatch.getName();
+        } else if (ex instanceof ConstraintViolationException violation) {
+            field = violation.getConstraintViolations().stream()
+                    .map(error -> error.getPropertyPath().toString())
+                    .findFirst().orElse(null);
+        } else if (ex instanceof HttpMessageNotReadableException unreadable) {
+            field = jsonField(unreadable);
+        }
+        String message = switch (field == null ? "" : field) {
+            case "nome" -> "Nome Inválido";
+            case "dataNascimento" -> "Data Nascimento Inválido";
+            case "telefone" -> "Telefone Inválido";
+            case "sexo" -> "Sexo Inválido";
+            case "status" -> "Status Inválido";
+            case "cpf" -> "CPF Inválido";
+            default -> "Dados Inválidos";
+        };
+        return ResponseEntity.badRequest().body(new ValidationErrorResponse(message));
+    }
+
+    private static String jsonField(Throwable ex) {
+        for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
+            if (cause instanceof JsonMappingException mapping && !mapping.getPath().isEmpty()) {
+                return mapping.getPath().get(mapping.getPath().size() - 1).getFieldName();
+            }
+        }
+        return null;
     }
 
     @ExceptionHandler({DataAccessException.class, TransactionException.class})

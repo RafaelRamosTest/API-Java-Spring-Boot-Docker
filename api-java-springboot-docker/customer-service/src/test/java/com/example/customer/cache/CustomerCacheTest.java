@@ -8,7 +8,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -34,55 +37,137 @@ class CustomerCacheTest {
     }
 
     @Test
-    void cacheEncryptsAndAuthenticatesValues() {
+    void cachesPagesAndCpfSeparatelyWithoutExposingPersonalData() {
+        Map<String, String> entries = storeInMemory();
         when(jdbc.queryForObject(anyString(), eq(Long.class))).thenReturn(2L);
-        when(repository.findAll(null)).thenReturn(List.of(customer));
-        assertEquals(List.of(customer), cache.list(null));
-        var payload = org.mockito.ArgumentCaptor.forClass(String.class);
-        verify(values).set(eq("customer:list:v1:2:ALL"), payload.capture(), any());
-        assertFalse(payload.getValue().contains(customer.cpf()));
-        assertTrue(cipher.decrypt(payload.getValue(), "customer:list:v1:2:ALL").contains(customer.cpf()));
-        assertThrows(IllegalStateException.class, () -> cipher.decrypt(payload.getValue(), "other-key"));
+        when(repository.count(CustomerStatus.ATIVO)).thenReturn(12L);
+        when(repository.findPage(CustomerStatus.ATIVO, 1, 10)).thenReturn(List.of(customer));
+        when(repository.findByCpf(customer.cpf())).thenReturn(Optional.of(customer));
+
+        assertEquals(new CustomerCache.Page(12, List.of(customer)), cache.page(CustomerStatus.ATIVO, 2));
+        assertEquals(Optional.of(customer), cache.findByCpf(customer.cpf()));
+        assertEquals(new CustomerCache.Page(12, List.of(customer)), cache.page(CustomerStatus.ATIVO, 2));
+        assertEquals(Optional.of(customer), cache.findByCpf(customer.cpf()));
+
+        verify(repository, times(1)).count(CustomerStatus.ATIVO);
+        verify(repository, times(1)).findPage(CustomerStatus.ATIVO, 1, 10);
+        verify(repository, times(1)).findByCpf(customer.cpf());
+        assertEquals(2, entries.size());
+        assertTrue(entries.containsKey("customer:page:v1:2:ATIVO:2"));
+        for (var entry : entries.entrySet()) {
+            assertFalse(entry.getKey().contains(customer.cpf()));
+            assertFalse(entry.getValue().contains(customer.cpf()));
+            assertTrue(cipher.decrypt(entry.getValue(), entry.getKey()).contains(customer.cpf()));
+            assertThrows(IllegalStateException.class, () -> cipher.decrypt(entry.getValue(), "other-key"));
+        }
     }
 
     @Test
-    void retriesWhenWriteRacesWithCacheHit() {
+    void separatesPagesAndFilters() {
+        storeInMemory();
+        when(jdbc.queryForObject(anyString(), eq(Long.class))).thenReturn(1L);
+        when(repository.count(any())).thenReturn(21L);
+        when(repository.findPage(any(), anyInt(), eq(10))).thenReturn(List.of(customer));
+
+        cache.page(null, 1);
+        cache.page(null, 2);
+        cache.page(CustomerStatus.ATIVO, 1);
+        cache.page(null, 1);
+
+        verify(repository).findPage(null, 0, 10);
+        verify(repository).findPage(null, 1, 10);
+        verify(repository).findPage(CustomerStatus.ATIVO, 0, 10);
+        verify(repository, times(3)).count(any());
+    }
+
+    @Test
+    void generationChangeInvalidatesBothQueries() {
+        storeInMemory();
+        when(jdbc.queryForObject(anyString(), eq(Long.class))).thenReturn(2L, 2L, 2L, 2L,
+                3L, 3L, 3L, 3L);
+        when(repository.findByCpf(customer.cpf())).thenReturn(Optional.of(customer));
+        when(repository.findPage(null, 0, 10)).thenReturn(List.of(customer));
+
+        cache.page(null, 1);
+        cache.findByCpf(customer.cpf());
+        cache.page(null, 1);
+        cache.findByCpf(customer.cpf());
+
+        verify(repository, times(2)).findPage(null, 0, 10);
+        verify(repository, times(2)).findByCpf(customer.cpf());
+    }
+
+    @Test
+    void retriesWhenGenerationChangesDuringRead() {
         when(jdbc.queryForObject(anyString(), eq(Long.class))).thenReturn(2L, 3L, 3L, 3L);
-        when(values.get("customer:list:v1:2:ALL")).thenReturn(cipher.encrypt("[]", "customer:list:v1:2:ALL"));
-        when(repository.findAll(null)).thenReturn(List.of(customer));
-        assertEquals(List.of(customer), cache.list(null));
-        verify(values).get("customer:list:v1:3:ALL");
+        when(repository.findPage(null, 0, 10)).thenReturn(List.of(customer));
+
+        assertEquals(List.of(customer), cache.page(null, 1).cadastros());
+        verify(values).get("customer:page:v1:2:ALL:1");
+        verify(values).get("customer:page:v1:3:ALL:1");
+        verify(repository, times(2)).findPage(null, 0, 10);
     }
 
     @Test
-    void redisFailureFallsBackToDatabase() {
+    void retriesCpfLookupWhenCustomerChangesDuringRead() {
+        when(jdbc.queryForObject(anyString(), eq(Long.class))).thenReturn(2L, 3L, 3L, 3L);
+        Customer updated = new Customer(customer.id(), "Atualizado", customer.cpf(), customer.dataNascimento(),
+                customer.telefone(), customer.sexo(), customer.status(), customer.dataCriacao());
+        when(repository.findByCpf(customer.cpf())).thenReturn(Optional.of(customer), Optional.of(updated));
+
+        assertEquals(Optional.of(updated), cache.findByCpf(customer.cpf()));
+        verify(repository, times(2)).findByCpf(customer.cpf());
+    }
+
+    @Test
+    void redisFailureFallsBackForBothQueries() {
         when(jdbc.queryForObject(anyString(), eq(Long.class))).thenReturn(1L);
         when(values.get(anyString())).thenThrow(new RedisConnectionFailureException("offline"));
-        when(repository.findAll(null)).thenReturn(List.of(customer));
-        assertEquals(List.of(customer), cache.list(null));
-        verify(repository).findAll(null);
+        when(repository.findPage(null, 0, 10)).thenReturn(List.of(customer));
+        when(repository.findByCpf(customer.cpf())).thenReturn(Optional.of(customer));
+
+        assertEquals(List.of(customer), cache.page(null, 1).cadastros());
+        assertEquals(Optional.of(customer), cache.findByCpf(customer.cpf()));
+        verify(repository).findPage(null, 0, 10);
+        verify(repository).findByCpf(customer.cpf());
     }
 
     @Test
     void forgedCacheValueFallsBackToDatabase() {
         when(jdbc.queryForObject(anyString(), eq(Long.class))).thenReturn(1L);
-        when(values.get(anyString())).thenReturn(cipher.encrypt("[]", "different-key"));
-        when(repository.findAll(null)).thenReturn(List.of(customer));
-        assertEquals(List.of(customer), cache.list(null));
-        verify(repository).findAll(null);
+        when(values.get(anyString())).thenReturn(cipher.encrypt("{}", "different-key"));
+        when(repository.findByCpf(customer.cpf())).thenReturn(Optional.of(customer));
+        assertEquals(Optional.of(customer), cache.findByCpf(customer.cpf()));
+        verify(repository).findByCpf(customer.cpf());
     }
 
     @Test
-    void cachedCustomerCanBeReadWithoutDatabaseCustomerQuery() {
+    void redisWriteFailureDoesNotFailDatabaseLookup() {
         when(jdbc.queryForObject(anyString(), eq(Long.class))).thenReturn(1L);
-        when(repository.findAll(null)).thenReturn(List.of(customer));
+        when(repository.findByCpf(customer.cpf())).thenReturn(Optional.of(customer));
+        doThrow(new RedisConnectionFailureException("offline"))
+                .when(values).set(anyString(), anyString(), any());
+
+        assertEquals(Optional.of(customer), cache.findByCpf(customer.cpf()));
+    }
+
+    @Test
+    void missingCpfIsNotCached() {
+        when(jdbc.queryForObject(anyString(), eq(Long.class))).thenReturn(1L);
+        when(repository.findByCpf(customer.cpf())).thenReturn(Optional.empty());
+        assertTrue(cache.findByCpf(customer.cpf()).isEmpty());
+        assertTrue(cache.findByCpf(customer.cpf()).isEmpty());
+        verify(repository, times(2)).findByCpf(customer.cpf());
+        verify(values, never()).set(anyString(), anyString(), any());
+    }
+
+    private Map<String, String> storeInMemory() {
+        Map<String, String> entries = new HashMap<>();
+        when(values.get(anyString())).thenAnswer(invocation -> entries.get(invocation.getArgument(0)));
         doAnswer(invocation -> {
-            when(values.get(invocation.getArgument(0, String.class)))
-                    .thenReturn(invocation.getArgument(1, String.class));
+            entries.put(invocation.getArgument(0), invocation.getArgument(1));
             return null;
         }).when(values).set(anyString(), anyString(), any());
-        assertEquals(List.of(customer), cache.list(null));
-        assertEquals(List.of(customer), cache.list(null));
-        verify(repository, times(1)).findAll(null);
+        return entries;
     }
 }

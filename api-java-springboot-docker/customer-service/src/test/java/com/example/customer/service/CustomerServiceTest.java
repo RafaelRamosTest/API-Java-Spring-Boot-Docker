@@ -88,12 +88,12 @@ class CustomerServiceTest {
 
     @Test
     void missingAndInactiveLookupAreDistinct() {
-        when(repository.findByCpf("12345678901")).thenReturn(Optional.empty());
+        when(cache.findByCpf("12345678901")).thenReturn(Optional.empty());
         assertEquals("CLIENTE_NAO_ENCONTRADO",
                 assertThrows(CustomerException.class, () -> service.findByCpf("12345678901")).code());
         Customer inactive = new Customer(customer.id(), customer.nome(), customer.cpf(), customer.dataNascimento(),
                 customer.telefone(), customer.sexo(), CustomerStatus.INATIVO, customer.dataCriacao());
-        when(repository.findByCpf("12345678901")).thenReturn(Optional.of(inactive));
+        when(cache.findByCpf("12345678901")).thenReturn(Optional.of(inactive));
         assertEquals("CADASTRO_INATIVO",
                 assertThrows(CustomerException.class, () -> service.findByCpf("12345678901")).code());
         verify(audit).record("CONSULT", 42L);
@@ -101,10 +101,10 @@ class CustomerServiceTest {
 
     @Test
     void readsAndMissingUpdateAreHandled() {
-        when(repository.findByCpf("12345678901")).thenReturn(Optional.of(customer));
+        when(cache.findByCpf("12345678901")).thenReturn(Optional.of(customer));
         assertEquals(customer, service.findByCpf("12345678901"));
-        when(cache.list(CustomerStatus.INATIVO)).thenReturn(List.of(customer));
-        assertEquals(List.of(customer), service.list(CustomerStatus.INATIVO));
+        assertEquals(customer, service.findByCpf("12345678901"));
+        verify(audit, times(2)).record("CONSULT", customer.id());
         when(repository.update(1, update)).thenReturn(Optional.empty());
         assertEquals("CLIENTE_NAO_ENCONTRADO",
                 assertThrows(CustomerException.class, () -> service.update(1, update)).code());
@@ -112,10 +112,23 @@ class CustomerServiceTest {
     }
 
     @Test
+    void paginatedListReturnsTotalAndOnlyRequestedPage() {
+        when(cache.page(CustomerStatus.ATIVO, 2)).thenReturn(new CustomerCache.Page(25L, List.of(customer)));
+
+        var result = service.list(CustomerStatus.ATIVO, 2);
+
+        assertEquals(25L, result.total());
+        assertEquals(2, result.pagina());
+        assertEquals(List.of(customer), result.cadastros());
+        verify(cache).page(CustomerStatus.ATIVO, 2);
+        verify(audit).record("LIST", null);
+    }
+
+    @Test
     void auditFailureOnReadIsNotPresentedAsSuccess() {
-        when(cache.list(null)).thenReturn(List.of(customer));
+        when(cache.page(null, 1)).thenReturn(new CustomerCache.Page(1, List.of(customer)));
         doThrow(new DataAccessResourceFailureException("offline")).when(audit).record("LIST", null);
-        AuditUnavailableException ex = assertThrows(AuditUnavailableException.class, () -> service.list(null));
+        AuditUnavailableException ex = assertThrows(AuditUnavailableException.class, () -> service.list(null, 1));
         assertFalse(ex.committed());
         assertNull(ex.customerId());
     }

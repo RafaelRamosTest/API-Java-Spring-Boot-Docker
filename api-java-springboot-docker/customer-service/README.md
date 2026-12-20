@@ -1,7 +1,7 @@
 # Customer service
 
 Java 17 / Spring Boot 3. PostgreSQL armazena clientes e operacoes; Kafka transporta
-notificacoes de escrita; Redis acelera listagens; MongoDB recebe auditoria.
+notificacoes de escrita; Redis acelera listagens e consultas por CPF; MongoDB recebe auditoria.
 Clientes sao compartilhados entre todos os usuarios autenticados. Operacoes, nao:
 somente o mesmo `sub` do JWT que as criou pode consulta-las.
 
@@ -21,7 +21,8 @@ somente o mesmo `sub` do JWT que as criou pode consulta-las.
 3. Configure `POSTGRES_JDBC_URL`, `POSTGRES_USER`, `POSTGRES_PASSWORD`,
    `SPRING_DATA_MONGODB_URI`, `AUTH0_DOMAIN` (sem protocolo/barra),
    `AUTH0_AUDIENCE`, `SPRING_KAFKA_BOOTSTRAP_SERVERS`, `SPRING_DATA_REDIS_HOST`, `REDIS_PORT`
-   e `CUSTOMER_ENCRYPTION_KEY`. O gateway encaminha inclusive
+   e `CUSTOMER_ENCRYPTION_KEY`. O gateway de customers usa `http://localhost:8083`
+   e encaminha inclusive
    `GET /customers/operations/{operationId}` sem remover o bearer token.
    `SERVER_PORT` e opcional (8080). `CUSTOMER_KAFKA_TOPIC` e
    `CUSTOMER_KAFKA_GROUP` sao opcionais (defaults `customer-writes-v1` e
@@ -49,6 +50,9 @@ Para build, `mvn -f customer-service\pom.xml package` e
 ## API
 
 Todas as rotas exigem JWT, exceto `GET /actuator/health`.
+As requisicoes a `/customers` sao registradas no log do container com metodo,
+rota padronizada, status e duracao. Cabecalhos, parametros de consulta e corpos
+nao sao registrados; rotas nao identificadas usam `/customers/[unknown]`.
 
 * `POST /customers`: recebe `nome`, `cpf`, `dataNascimento`, `telefone`, `sexo`.
   O status inicial e `ATIVO`.
@@ -62,13 +66,17 @@ Todas as rotas exigem JWT, exceto `GET /actuator/health`.
   `CPF_DUPLICADO` ou `CLIENTE_NAO_ENCONTRADO`. A operacao inexistente ou de outro
   `sub` retorna 404 `OPERACAO_NAO_ENCONTRADA`. `auditoria` e `PENDING`,
   `CONFIRMED` ou `NOT_REQUIRED`; `SUCCEEDED` confirma PostgreSQL, nao MongoDB.
-* `GET /customers` lista todos, opcionalmente `?status=ATIVO|INATIVO`.
+* `GET /customers` retorna 10 cadastros por pagina e o total correspondente
+  ao filtro aplicado. Use `?pagina=1` (pagina inicial, padrao) e opcionalmente
+  `&status=ATIVO|INATIVO`. A resposta inclui `total`, `pagina` e `cadastros`.
 * `POST /customers/consultas` recebe `{"cpf":"12345678901"}`, retornando
   cliente ativo, 409 `CADASTRO_INATIVO` ou 404 `CLIENTE_NAO_ENCONTRADO`.
 
 CPF e telefone sao strings de 11 digitos ASCII (telefone inclui DDD); nome nao
-vazio tem ate 50 caracteres, sexo nao vazio ate 9; data usa `dd/MM/yyyy`; status
+vazio tem ate 50 caracteres; sexo aceita apenas `Feminino` ou `Masculino`, com
+essas letras maiusculas e minusculas; data usa `dd/MM/yyyy`; status
 aceita somente `ATIVO` ou `INATIVO`. Campos desconhecidos sao rejeitados.
+Cadastros existentes e operacoes pendentes anteriores mantem seus valores originais.
 Requisicoes invalidas retornam 400 `DADOS_INVALIDOS`. `id` e `dataCriacao` sao
 gerados pelo banco. CPF duplicado inclui cliente inativo e e protegido pela
 constraint unica, inclusive em concorrencia.
@@ -107,33 +115,38 @@ repetidas, sem transacao distribuida. A leitura ainda exige auditoria Mongo
 confirmada: falha retorna 503 `AUDITORIA_INDISPONIVEL` com
 `gravacaoConfirmada=false`. Auditoria contem somente tipo, ID interno e instante.
 
-O Redis armazena apenas listagens cifradas e autenticadas com AES-GCM, associadas
-a chave da entrada, por ate cinco minutos; nao usa CPF em chaves. A geracao vem
-do PostgreSQL antes e depois da leitura e muda na mesma transacao da escrita,
+O Redis armazena paginas de listagem e consultas por CPF em entradas separadas,
+cifradas e autenticadas com AES-GCM, por ate cinco minutos. O CPF nao aparece em
+claro nas chaves: usa-se HMAC com chave derivada da chave do servico. Clientes
+nao encontrados nao sao armazenados; a consulta de status de operacao continua
+no PostgreSQL. A auditoria de consultas e realizada mesmo quando ha cache hit.
+A geracao vem do PostgreSQL antes e depois da leitura e muda na mesma transacao da escrita,
 impedindo que um preenchimento concorrente ou outra instancia sirva cache antigo
 apos a escrita confirmada. Redis indisponivel ou valor adulterado resulta em
 leitura no PostgreSQL; PostgreSQL indisponivel nao usa cache antigo. Escritas
 externas a este servico **devem** incrementar `customer_cache_generation` na
 mesma transacao. Ao restaurar banco, reutilizar Redis com outro banco/ambiente ou
-redefinir geracao, limpe as chaves `customer:list:v1:*` ou use uma instancia/
+redefinir geracao, limpe as chaves `customer:list:v1:*`, `customer:page:v1:*`
+e `customer:cpf:v1:*`, ou use uma instancia/
 banco Redis isolado (`SPRING_DATA_REDIS_DATABASE`) para evitar colisoes.
 
 ## Testes
 
 `mvn -f customer-service\pom.xml test` executa testes locais. O teste opcional
-com PostgreSQL e MongoDB reais usa Docker Desktop iniciado (daemon acessivel),
+com PostgreSQL, MongoDB e Redis reais usa Docker Desktop iniciado (daemon acessivel),
 Java 17+, Maven e PowerShell. Na raiz do projeto execute
 `.\customer-service\run-real-databases-test.ps1`. O script cria bancos isolados
 em containers com portas locais e credenciais aleatorias, aplica o esquema
 auxiliar duas vezes para verificar idempotencia e remove os containers ao final.
-Precisa poder obter as imagens `postgres:16-alpine` e `mongo:latest`.
+Precisa poder obter as imagens `postgres:16-alpine`, `mongo:latest` e `redis:7.4-alpine`.
 
 O teste verifica o ciclo de vida, auditoria, concorrencia e reentrega diretamente
-no processador; Redis e produtor Kafka sao mocks e o consumidor Kafka esta
-desabilitado, sem conexao aos servicos locais. Nao substitui teste ponta a ponta
+no processador e verifica as consultas em cache; o produtor Kafka e mock e o consumidor
+Kafka esta desabilitado. Nao substitui teste ponta a ponta
 com Kafka, Redis e multiplas replicas reais. Executar manualmente
 `CustomerRealDatabasesTest` com `-Dcustomer.integration=true` exige definir
 `CUSTOMER_TEST_JDBC_URL`, `CUSTOMER_TEST_PG_USER`, `CUSTOMER_TEST_PG_PASSWORD`
-e `CUSTOMER_TEST_MONGO_URI` apontando para bancos **vazios e dedicados**;
+e `CUSTOMER_TEST_MONGO_URI` e `CUSTOMER_TEST_REDIS_PORT` apontando para servicos
+**vazios e dedicados** (Redis em localhost);
 eles precisam conter previamente `customers` e o esquema auxiliar. O teste grava
 dados e nao limpa bancos fornecidos manualmente. Sem a propriedade, ele e ignorado.
