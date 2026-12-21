@@ -17,6 +17,8 @@ CREATE INDEX IF NOT EXISTS customer_operations_pending_idx ON customer_operation
     WHERE status = 'PENDING';
 CREATE INDEX IF NOT EXISTS customer_operations_audit_idx ON customer_operations (completed_at)
     WHERE status = 'SUCCEEDED' AND audit_status = 'PENDING';
+CREATE INDEX IF NOT EXISTS customer_operations_failed_audit_idx ON customer_operations (completed_at)
+    WHERE status = 'FAILED' AND audit_status = 'PENDING';
 CREATE TABLE IF NOT EXISTS customer_cache_generation (
     id integer PRIMARY KEY CHECK (id = 1),
     generation bigint NOT NULL

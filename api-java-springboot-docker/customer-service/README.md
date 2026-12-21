@@ -10,7 +10,8 @@ somente o mesmo `sub` do JWT que as criou pode consulta-las.
 1. Preserve a tabela `customers` existente, seus defaults e `UNIQUE (cpf)`. Antes
    de iniciar **qualquer** instancia, aplique `src\main\resources\customer-auxiliary-schema.sql`
    no mesmo banco/esquema PostgreSQL, usando uma conta com permissao DDL. O script e
-   idempotente para uma instalacao nova/ja aplicada; nao converte versoes diferentes
+   idempotente para uma instalacao nova/ja aplicada; reaplique-o para criar o indice
+   `customer_operations_failed_audit_idx` usado pela auditoria de falhas. Nao converte versoes diferentes
    preexistentes das tabelas auxiliares. Nao recria nem altera `customers`.
    Exemplo PowerShell: `psql "<conexao>" -v ON_ERROR_STOP=1 -f customer-service\src\main\resources\customer-auxiliary-schema.sql`.
    A conta da aplicacao precisa de SELECT/INSERT/UPDATE nas tabelas auxiliares,
@@ -58,14 +59,14 @@ nao sao registrados; rotas nao identificadas usam `/customers/[unknown]`.
   O status inicial e `ATIVO`.
 * `PUT /customers/{id}`: recebe `nome`, `dataNascimento`, `telefone`, `sexo`,
   `status`. CPF nao pode ser enviado/alterado.
-* Ambos retornam **202** apos persistir a operacao e seu payload cifrado no
-  PostgreSQL, nao apos concluir a escrita de cliente. Exemplo:
-  `{"operationId":"<uuid>","status":"PENDING","customerId":null,"codigo":null,"auditoria":"PENDING","consulta":"/customers/operations/<uuid>"}`.
+* Ambos retornam **200** apos persistir a operacao e seu payload cifrado no
+  PostgreSQL, nao apos concluir a escrita de cliente. A resposta contem `id`,
+  `message` e `operationId`.
 * `GET /customers/operations/{operationId}` retorna 200 com `PENDING`,
   `SUCCEEDED` (e `customerId`) ou `FAILED` (e `codigo`). Falhas definitivas:
   `CPF_DUPLICADO` ou `CLIENTE_NAO_ENCONTRADO`. A operacao inexistente ou de outro
-  `sub` retorna 404 `OPERACAO_NAO_ENCONTRADA`. `auditoria` e `PENDING`,
-  `CONFIRMED` ou `NOT_REQUIRED`; `SUCCEEDED` confirma PostgreSQL, nao MongoDB.
+  `sub` retorna 404 `OPERACAO_NAO_ENCONTRADA`. `SUCCEEDED` confirma PostgreSQL,
+  nao a gravacao da auditoria no MongoDB.
 * `GET /customers` retorna 10 cadastros por pagina e o total correspondente
   ao filtro aplicado. Use `?pagina=1` (pagina inicial, padrao) e opcionalmente
   `&status=ATIVO|INATIVO`. A resposta inclui `total`, `pagina` e `cadastros`.
@@ -109,11 +110,29 @@ Se a conexao HTTP cair antes da resposta, o cliente pode nao receber o ID; nao h
 chave de idempotencia HTTP, portanto reconcilie antes de reenviar. Uma falha
 PostgreSQL em leitura retorna 503 `BANCO_INDISPONIVEL`.
 
-Na escrita concluida, auditoria Mongo e reconciliada assincronamente por ID
-deterministico de operacao, com `ACKNOWLEDGED`; falhas/confirmacoes incertas sao
-repetidas, sem transacao distribuida. A leitura ainda exige auditoria Mongo
-confirmada: falha retorna 503 `AUDITORIA_INDISPONIVEL` com
-`gravacaoConfirmada=false`. Auditoria contem somente tipo, ID interno e instante.
+As requisicoes HTTP a `/customers` geram registros em `customer_http_audit`,
+com `recordType`, `eventType`, `userId` do JWT validado, `timestamp`, `route`
+padronizada, `statusCode`, `status` e mensagem generica em caso de erro.
+Create e update aceitos tambem incluem `operationId`. Em 401 o usuario pode ser
+ausente e a rota pode ser desconhecida. Se a cadeia HTTP terminar com excecao
+antes de confirmar o status, o registro usa `HTTP_FAILURE` e nao inventa
+`statusCode`. O registro HTTP e de melhor esforco: falha do MongoDB gera aviso
+no container, nao altera a resposta nem tem reprocessamento. A tentativa de
+gravacao e sincrona e pode aumentar a latencia.
+
+O resultado final de create/update e outro registro, em `customer_audit`, com
+`recordType=OPERATION_RESULT`, `operationId`, usuario, rota, instante de
+conclusao, `status` e codigo/mensagem generica em caso de falha. Nao possui
+`statusCode`, pois nao e uma segunda resposta HTTP. Ele e reconciliado
+assincronamente por ID deterministico, com `ACKNOWLEDGED`; falhas/confirmacoes
+incertas sao repetidas, sem transacao distribuida. Operacoes que falharam antes
+da mudanca nao sao reprocessadas automaticamente para auditoria.
+
+A auditoria de leitura anterior permanece: a leitura exige gravacao Mongo
+confirmada e falha retorna 503 `AUDITORIA_INDISPONIVEL` com
+`gravacaoConfirmada=false`. Nenhuma auditoria registra CPF, token ou corpo.
+Restrinja acesso e defina retencao para ambas as colecoes, pois `userId` identifica
+o usuario ou cliente autenticado.
 
 O Redis armazena paginas de listagem e consultas por CPF em entradas separadas,
 cifradas e autenticadas com AES-GCM, por ate cinco minutos. O CPF nao aparece em

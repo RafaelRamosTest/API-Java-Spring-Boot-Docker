@@ -1,6 +1,8 @@
 package com.example.customer.exception;
 
 import jakarta.validation.ConstraintViolationException;
+import jakarta.servlet.http.HttpServletRequest;
+import com.example.customer.audit.CustomerAuditContext;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,7 +40,8 @@ class CustomerExceptionHandler {
     record UncertainResponse(String codigo, String mensagem, java.util.UUID operationId, String consulta) {}
 
     @ExceptionHandler(SubmissionUncertainException.class)
-    ResponseEntity<UncertainResponse> uncertain(SubmissionUncertainException ex) {
+    ResponseEntity<UncertainResponse> uncertain(SubmissionUncertainException ex, HttpServletRequest request) {
+        request.setAttribute(CustomerAuditContext.OPERATION_ID, ex.operationId());
         log.error("Customer operation acceptance could not be confirmed");
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(new UncertainResponse(
                 "CONFIRMACAO_INCERTA", "A operacao pode ter sido aceita; consulte antes de repetir.",

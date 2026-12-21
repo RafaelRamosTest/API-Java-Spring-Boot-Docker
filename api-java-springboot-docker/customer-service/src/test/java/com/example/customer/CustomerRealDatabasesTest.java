@@ -1,6 +1,7 @@
 package com.example.customer;
 
 import com.example.customer.service.CustomerOperations;
+import com.example.customer.audit.CustomerAudit;
 import com.example.customer.service.CustomerService;
 import com.example.customer.dto.CustomerRequests;
 import com.example.customer.exception.CustomerException;
@@ -42,6 +43,8 @@ class CustomerRealDatabasesTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired MongoTemplate mongo;
     @Autowired CustomerOperations operations;
+    @Autowired CustomerAudit audit;
+    @Autowired org.springframework.context.ApplicationContext context;
     @Autowired StringRedisTemplate redis;
     @MockBean KafkaTemplate<String, String> kafka;
 
@@ -142,6 +145,39 @@ class CustomerRealDatabasesTest {
         }
 
         assertConcurrentOperations();
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                context.getBean("customerAuditWorker"), "reconcile");
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                context.getBean("customerAuditWorker"), "reconcile");
+        List<Document> results = mongo.getCollection("customer_audit")
+                .find(new Document("recordType", "OPERATION_RESULT")).into(new java.util.ArrayList<>());
+        assertEquals(3, results.size());
+        assertEquals(1, results.stream().filter(event -> "SUCCESS".equals(event.getString("status"))).count());
+        assertEquals(2, results.stream().filter(event -> "ERROR".equals(event.getString("status"))).count());
+        for (Document event : results) {
+            assertNotNull(event.getString("operationId"));
+            assertNotNull(event.getString("userId"));
+            assertNotNull(event.getDate("timestamp"));
+            assertFalse(event.containsKey("statusCode"));
+            assertTrue(event.getString("route").equals("POST /customers")
+                    || event.getString("route").equals("PUT /customers/{id}"));
+            if ("ERROR".equals(event.getString("status"))) {
+                assertEquals("Falha na operação", event.getString("errorMessage"));
+                assertTrue(Set.of("CPF_DUPLICADO", "CLIENTE_NAO_ENCONTRADO").contains(event.getString("errorCode")));
+            }
+        }
+        assertEquals(3, jdbc.queryForObject(
+                "SELECT count(*) FROM customer_operations WHERE audit_status='CONFIRMED'", Integer.class));
+        var http = new CustomerAudit.HttpAuditRecord(java.util.UUID.randomUUID().toString(), "HTTP_RESPONSE",
+                "CREATE", "owner", java.time.Instant.now(), "POST /customers", 400, "ERROR",
+                "Falha na operação", null);
+        audit.recordHttp(http);
+        Document storedHttp = mongo.getCollection("customer_http_audit")
+                .find(new Document("_id", http.id())).first();
+        assertNotNull(storedHttp);
+        assertEquals("owner", storedHttp.getString("userId"));
+        assertEquals(400, storedHttp.getInteger("statusCode"));
+        assertEquals("Falha na operação", storedHttp.getString("errorMessage"));
     }
 
     private void assertConcurrentOperations() throws Exception {

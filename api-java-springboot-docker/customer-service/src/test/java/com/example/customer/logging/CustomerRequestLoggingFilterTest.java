@@ -1,5 +1,7 @@
 package com.example.customer.logging;
 
+import com.example.customer.audit.CustomerAudit;
+import com.example.customer.audit.CustomerAuditContext;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -15,9 +17,12 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.servlet.HandlerMapping;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
 
 class CustomerRequestLoggingFilterTest {
-    private final CustomerRequestLoggingFilter filter = new CustomerRequestLoggingFilter();
+    private final CustomerAudit audit = mock(CustomerAudit.class);
+    private final CustomerRequestLoggingFilter filter = new CustomerRequestLoggingFilter(audit);
     private final Logger logger = (Logger) LoggerFactory.getLogger(CustomerRequestLoggingFilter.class);
     private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
 
@@ -39,6 +44,7 @@ class CustomerRequestLoggingFilterTest {
         request.setQueryString("cpf=12345678901");
         request.addHeader("Authorization", "Bearer secret-token");
         request.setContent("private body".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        request.setAttribute(CustomerAuditContext.USER_ID, "authenticated-user");
         var response = new MockHttpServletResponse();
 
         filter.doFilter(request, response, (req, res) -> {
@@ -52,6 +58,10 @@ class CustomerRequestLoggingFilterTest {
         assertFalse(message.contains("12345678901"));
         assertFalse(message.contains("secret-token"));
         assertFalse(message.contains("private body"));
+        verify(audit).recordHttp(argThat(record -> record.eventType().equals("UPDATE")
+                && record.userId().equals("authenticated-user") && record.statusCode() == 400
+                && record.status().equals("ERROR") && record.errorMessage().equals("Falha na operação")
+                && record.route().equals("PUT /customers/{id}")));
     }
 
     @Test
@@ -79,6 +89,8 @@ class CustomerRequestLoggingFilterTest {
         assertEquals(1, appender.list.size());
         assertEquals(Level.ERROR, appender.list.get(0).getLevel());
         assertFalse(appender.list.get(0).getFormattedMessage().contains("sensitive exception"));
+        verify(audit).recordHttp(argThat(record -> record.recordType().equals("HTTP_FAILURE")
+                && record.statusCode() == null && record.status().equals("ERROR")));
     }
 
     @Test
@@ -87,5 +99,20 @@ class CustomerRequestLoggingFilterTest {
         var response = new MockHttpServletResponse();
         filter.doFilter(request, response, (req, res) -> {});
         assertTrue(appender.list.isEmpty());
+        verifyNoInteractions(audit);
+    }
+
+    @Test
+    void mongoFailureDoesNotChangeHttpResponse() throws Exception {
+        doThrow(new org.springframework.dao.DataAccessResourceFailureException("offline"))
+                .when(audit).recordHttp(any());
+        var request = new MockHttpServletRequest("GET", "/customers");
+        var response = new MockHttpServletResponse();
+        filter.doFilter(request, response, (req, res) -> {
+            req.setAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, "/customers");
+            ((MockHttpServletResponse) res).setStatus(200);
+        });
+        assertEquals(200, response.getStatus());
+        verify(audit).recordHttp(any());
     }
 }

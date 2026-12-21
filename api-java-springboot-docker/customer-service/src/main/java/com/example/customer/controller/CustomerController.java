@@ -1,12 +1,14 @@
 package com.example.customer.controller;
 
 import com.example.customer.dto.CustomerRequests;
+import com.example.customer.audit.CustomerAuditContext;
 import com.example.customer.exception.CustomerException;
 import com.example.customer.model.Customer;
 import com.example.customer.model.CustomerStatus;
 import com.example.customer.service.CustomerOperations;
 import com.example.customer.service.CustomerService;
 import jakarta.validation.Valid;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.Positive;
 import org.springframework.http.HttpStatus;
 import org.springframework.validation.annotation.Validated;
@@ -37,15 +39,20 @@ class CustomerController {
     @PostMapping
     @ResponseStatus(HttpStatus.OK)
     CustomerOperations.SubmissionResponse create(@Valid @RequestBody CustomerRequests.CreateInput request,
-                                                 @AuthenticationPrincipal Jwt jwt) {
-        return operations.submit("CREATE", null, request.toOperation(), jwt.getSubject());
+                                                 @AuthenticationPrincipal Jwt jwt, HttpServletRequest http) {
+        var result = operations.submit("CREATE", null, request.toOperation(), jwt.getSubject());
+        http.setAttribute(CustomerAuditContext.OPERATION_ID, result.operationId());
+        return result;
     }
 
     @PutMapping("/{id}")
     @ResponseStatus(HttpStatus.OK)
     CustomerOperations.SubmissionResponse update(@PathVariable @Positive long id,
-            @Valid @RequestBody CustomerRequests.UpdateInput request, @AuthenticationPrincipal Jwt jwt) {
-        return operations.submit("UPDATE", id, request.toOperation(), jwt.getSubject());
+            @Valid @RequestBody CustomerRequests.UpdateInput request, @AuthenticationPrincipal Jwt jwt,
+            HttpServletRequest http) {
+        var result = operations.submit("UPDATE", id, request.toOperation(), jwt.getSubject());
+        http.setAttribute(CustomerAuditContext.OPERATION_ID, result.operationId());
+        return result;
     }
 
     @GetMapping("/operations/{operationId}")

@@ -1,6 +1,7 @@
 package com.example.customer.controller;
 
 import com.example.customer.config.SecurityConfig;
+import com.example.customer.audit.CustomerAudit;
 import com.example.customer.service.CustomerService;
 import com.example.customer.service.CustomerOperations;
 import com.example.customer.exception.SubmissionUncertainException;
@@ -35,6 +36,7 @@ class CustomerControllerTest {
     @MockBean CustomerService service;
     @MockBean CustomerOperations operations;
     @MockBean JwtDecoder decoder;
+    @MockBean CustomerAudit audit;
 
     private static final String VALID = """
             {"nome":"Nome","cpf":"12345678901","dataNascimento":"29/02/2000",
@@ -81,6 +83,10 @@ class CustomerControllerTest {
             org.junit.jupiter.api.Assertions.assertFalse(success.contains(operationId.toString()));
             org.junit.jupiter.api.Assertions.assertTrue(rejected.contains("status=401"));
             org.junit.jupiter.api.Assertions.assertFalse(rejected.contains("private-value"));
+            verify(audit).recordHttp(argThat(record -> "user".equals(record.userId())
+                    && "READ".equals(record.eventType()) && record.statusCode() == 200
+                    && record.route().equals("GET /customers/operations/{operationId}")));
+            verify(audit).recordHttp(argThat(record -> record.userId() == null && record.statusCode() == 401));
         } finally {
             logger.detachAppender(appender);
             appender.stop();
@@ -133,6 +139,12 @@ class CustomerControllerTest {
                 .andExpect(jsonPath("$.id").value(42))
                 .andExpect(jsonPath("$.message").value(update.message()))
                 .andExpect(jsonPath("$.operationId").value(id.toString()));
+        verify(audit).recordHttp(argThat(record -> "CREATE".equals(record.eventType())
+                && id.toString().equals(record.operationId()) && "user".equals(record.userId())
+                && record.statusCode() == 200));
+        verify(audit).recordHttp(argThat(record -> "UPDATE".equals(record.eventType())
+                && id.toString().equals(record.operationId()) && "user".equals(record.userId())
+                && record.statusCode() == 200));
         mvc.perform(get("/customers/operations/" + id).header("Authorization", "Bearer valid"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PENDING"))
@@ -255,5 +267,7 @@ class CustomerControllerTest {
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.codigo").value("CONFIRMACAO_INCERTA"))
                 .andExpect(jsonPath("$.operationId").value(id.toString()));
+        verify(audit).recordHttp(argThat(record -> id.toString().equals(record.operationId())
+                && "ERROR".equals(record.status()) && record.statusCode() == 503));
     }
 }

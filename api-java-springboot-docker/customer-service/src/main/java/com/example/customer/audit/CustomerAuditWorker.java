@@ -2,6 +2,7 @@ package com.example.customer.audit;
 
 import com.mongodb.MongoException;
 import java.util.UUID;
+import java.time.OffsetDateTime;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
@@ -23,12 +24,16 @@ class CustomerAuditWorker {
     @Scheduled(fixedDelayString = "${CUSTOMER_AUDIT_INTERVAL_MS:5000}")
     void reconcile() {
         try {
-            var pending = jdbc.query("SELECT id, operation_type, result_id FROM customer_operations "
-                            + "WHERE status='SUCCEEDED' AND audit_status='PENDING' ORDER BY completed_at LIMIT 100",
-                    (rs, n) -> new AuditPending(rs.getObject(1, UUID.class), rs.getString(2), rs.getLong(3)));
+            var pending = jdbc.query("SELECT id, operation_type, result_id, subject, status, completed_at, result_code "
+                            + "FROM customer_operations WHERE status IN ('SUCCEEDED', 'FAILED') "
+                            + "AND audit_status='PENDING' ORDER BY completed_at LIMIT 100",
+                    (rs, n) -> new AuditPending(rs.getObject(1, UUID.class), rs.getString(2),
+                            rs.getObject(3, Long.class), rs.getString(4), rs.getString(5),
+                            rs.getObject(6, OffsetDateTime.class), rs.getString(7)));
             for (AuditPending item : pending) {
                 try {
-                    audit.recordOperation(item.id().toString(), item.type(), item.customerId());
+                    audit.recordOperation(item.id().toString(), item.type(), item.customerId(), item.subject(),
+                            item.status(), item.completedAt().toInstant(), item.resultCode());
                     jdbc.update("UPDATE customer_operations SET audit_status='CONFIRMED' WHERE id=?",
                             item.id());
                 } catch (DataAccessException | MongoException ex) {
@@ -40,5 +45,6 @@ class CustomerAuditWorker {
         }
     }
 
-    private record AuditPending(UUID id, String type, long customerId) {}
+    private record AuditPending(UUID id, String type, Long customerId, String subject, String status,
+                                OffsetDateTime completedAt, String resultCode) {}
 }

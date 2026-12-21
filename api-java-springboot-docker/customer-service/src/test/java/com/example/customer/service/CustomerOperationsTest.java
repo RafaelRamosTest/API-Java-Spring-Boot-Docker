@@ -84,7 +84,8 @@ class CustomerOperationsTest {
         stubPending(id, "CREATE", 7L, cipher.encrypt(json.writeValueAsString(create), id.toString()), "PENDING");
         when(repository.createIfAbsent(7L, create)).thenReturn(Optional.empty());
         operations.process(id);
-        verify(jdbc).update(contains("status='FAILED'"), eq("CPF_DUPLICADO"), eq(id));
+        verify(jdbc).update(argThat(sql -> sql.contains("status='FAILED'")
+                && sql.contains("audit_status='PENDING'")), eq("CPF_DUPLICADO"), eq(id));
         verify(jdbc, never()).update(contains("generation=generation+1"));
         verify(manager).commit(any());
     }

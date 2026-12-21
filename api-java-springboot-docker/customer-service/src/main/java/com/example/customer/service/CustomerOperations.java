@@ -127,7 +127,7 @@ public class CustomerOperations {
                             + "audit_status='PENDING', completed_at=now() WHERE id=?", result.get().id(), id);
                 } else {
                     jdbc.update("UPDATE customer_operations SET status='FAILED', result_code=?, payload=NULL, "
-                            + "audit_status='NOT_REQUIRED', completed_at=now() WHERE id=?", failure, id);
+                            + "audit_status='PENDING', completed_at=now() WHERE id=?", failure, id);
                 }
             } catch (JsonProcessingException ex) {
                 throw new IllegalStateException("Invalid encrypted customer operation", ex);
