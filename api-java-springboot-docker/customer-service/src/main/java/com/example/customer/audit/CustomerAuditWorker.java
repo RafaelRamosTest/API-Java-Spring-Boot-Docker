@@ -10,17 +10,20 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+/** Reconcilia resultados assíncronos pendentes de auditoria entre PostgreSQL e MongoDB. */
 @Component
 class CustomerAuditWorker {
     private static final Logger log = LoggerFactory.getLogger(CustomerAuditWorker.class);
     private final JdbcTemplate jdbc;
     private final CustomerAudit audit;
 
+    /** Recebe as dependências para consultar pendências e registrar sua auditoria. */
     CustomerAuditWorker(JdbcTemplate jdbc, CustomerAudit audit) {
         this.jdbc = jdbc;
         this.audit = audit;
     }
 
+    /** Reenvia resultados finalizados e só confirma a pendência após o registro no MongoDB. */
     @Scheduled(fixedDelayString = "${CUSTOMER_AUDIT_INTERVAL_MS:5000}")
     void reconcile() {
         try {
@@ -45,6 +48,7 @@ class CustomerAuditWorker {
         }
     }
 
+    /** Agrupa os campos necessários para auditar uma operação pendente. */
     private record AuditPending(UUID id, String type, Long customerId, String subject, String status,
                                 OffsetDateTime completedAt, String resultCode) {}
 }

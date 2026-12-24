@@ -10,8 +10,10 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 
+/** Configura a API como resource server JWT sem sessão de usuário no servidor. */
 @Configuration
 public class SecurityConfig {
+    /** Exige autenticação nas rotas de negócio e preserva o subject para auditoria após o filtro bearer. */
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http,
                                              @Value("${AUTH0_AUDIENCE}") String audience) throws Exception {

@@ -15,8 +15,10 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
+/** Aplica regras de negócio de clientes e coordena persistência, cache e auditoria. */
 @Service
 public class CustomerService {
+    /** Reúne registros e metadados para a resposta paginada da API. */
     public record CustomerPage(long total, int pagina, List<Customer> cadastros) {}
 
     private final CustomerRepository repository;
@@ -24,6 +26,7 @@ public class CustomerService {
     private final TransactionTemplate transactions;
     private final CustomerCache cache;
 
+    /** Recebe as dependências para executar e auditar as operações de cliente. */
     CustomerService(CustomerRepository repository, CustomerAudit audit, TransactionTemplate transactions, CustomerCache cache) {
         this.repository = repository;
         this.audit = audit;
@@ -31,6 +34,7 @@ public class CustomerService {
         this.cache = cache;
     }
 
+    /** Cria um cliente e invalida o cache na mesma transação, identificando CPF duplicado. */
     public Customer create(CustomerRequests.Create request) {
         Customer customer;
         try {
@@ -49,6 +53,7 @@ public class CustomerService {
         return customer;
     }
 
+    /** Atualiza um cliente existente e invalida o cache antes de auditar o resultado. */
     public Customer update(long id, CustomerRequests.Update request) {
         Customer customer = transactions.execute(status -> {
             Customer updated = repository.update(id, request)
@@ -60,12 +65,14 @@ public class CustomerService {
         return customer;
     }
 
+    /** Lista uma página pelo cache ou banco e registra a consulta para auditoria. */
     public CustomerPage list(CustomerStatus status, int pagina) {
         var page = cache.page(status, pagina);
         audit("LIST", null, false);
         return new CustomerPage(page.total(), pagina, page.cadastros());
     }
 
+    /** Consulta e audita o cliente por CPF, rejeitando cadastros inativos. */
     public Customer findByCpf(String cpf) {
         Customer customer = cache.findByCpf(cpf)
                 .orElseThrow(() -> new CustomerException("CLIENTE_NAO_ENCONTRADO", 404));
@@ -76,6 +83,7 @@ public class CustomerService {
         return customer;
     }
 
+    /** Registra a auditoria ou informa se a operação principal já havia sido confirmada. */
     private void audit(String operation, Long id, boolean committed) {
         try {
             audit.record(operation, id);

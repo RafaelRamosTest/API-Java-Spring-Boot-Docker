@@ -14,6 +14,7 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+/** Publica no Kafka operações pendentes registradas na outbox do PostgreSQL. */
 @Component
 class CustomerEventPublisher {
     private static final Logger log = LoggerFactory.getLogger(CustomerEventPublisher.class);
@@ -23,6 +24,7 @@ class CustomerEventPublisher {
     private final CustomerCipher cipher;
     private final ObjectMapper json;
 
+    /** Recebe banco, produtor, tópico e componentes necessários para proteger o evento. */
     CustomerEventPublisher(JdbcTemplate jdbc, KafkaTemplate<String, String> kafka,
                            @Value("${app.customer.kafka.topic}") String topic,
                            CustomerCipher cipher, ObjectMapper json) {
@@ -33,6 +35,7 @@ class CustomerEventPublisher {
         this.json = json;
     }
 
+    /** Envia lotes de pendências e permite nova tentativa quando a publicação não é confirmada. */
     @Scheduled(fixedDelayString = "${CUSTOMER_DISPATCH_INTERVAL_MS:5000}")
     void dispatch() {
         try {

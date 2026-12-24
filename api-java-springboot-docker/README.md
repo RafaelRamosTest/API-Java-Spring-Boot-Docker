@@ -455,7 +455,7 @@ O acesso pelo gateway de customers usa `http://localhost:8083`:
 |---|---|---|
 | POST | `/customers` | Solicita a criação assíncrona de um cliente `ATIVO`. |
 | PUT | `/customers/{id}` | Solicita a alteração assíncrona dos dados editáveis e do status. O CPF não pode ser alterado. |
-| GET | `/customers` | Retorna 10 cadastros por pagina, com total e pagina. Use `?pagina=1` (padrao) e opcionalmente `&status=ATIVO` ou `&status=INATIVO`. |
+| GET | `/customers` | Retorna 10 cadastros por pagina, com total e pagina. Use `?pagina=1` (padrao) e opcionalmente `&status=ATIVO` ou `&status=INATIVO` (sem distinguir maiusculas de minusculas). |
 | POST | `/customers/consultas` | Consulta por CPF no corpo; retorna 200 para ativo, 409 para cadastro inativo ou 404 se não existir. |
 | GET | `/customers/operations/{operationId}` | Consulta o resultado de uma operação solicitada pelo usuário autenticado. |
 
@@ -468,7 +468,8 @@ consultam o PostgreSQL. A auditoria continua sendo registrada em cada consulta.
 Todos os campos são obrigatórios: nome não vazio com até 50 caracteres; CPF e telefone com
 exatamente 11 dígitos, informados como texto; data de nascimento em `dd/MM/aaaa`; e sexo
 exatamente `Feminino` ou `Masculino`. A alteração recebe os mesmos campos, exceto CPF, mais `status`
-(`ATIVO` ou `INATIVO`). O cadastro não recebe `status`. Por exemplo:
+(`ATIVO` ou `INATIVO`, sem distinguir maiúsculas de minúsculas). O cadastro não recebe `status`.
+Por exemplo:
 
 ```json
 {

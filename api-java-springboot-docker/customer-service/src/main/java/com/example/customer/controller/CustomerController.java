@@ -23,7 +23,9 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
+import java.util.Locale;
 
+/** Expõe as operações HTTP de clientes e encaminha escritas para processamento assíncrono. */
 @RestController
 @RequestMapping("/customers")
 @Validated
@@ -31,11 +33,13 @@ class CustomerController {
     private final CustomerService service;
     private final CustomerOperations operations;
 
+    /** Recebe os serviços de consulta e de acompanhamento das operações assíncronas. */
     CustomerController(CustomerService service, CustomerOperations operations) {
         this.service = service;
         this.operations = operations;
     }
 
+    /** Valida e registra uma criação; o ID da operação permite acompanhar sua conclusão. */
     @PostMapping
     @ResponseStatus(HttpStatus.OK)
     CustomerOperations.SubmissionResponse create(@Valid @RequestBody CustomerRequests.CreateInput request,
@@ -45,6 +49,7 @@ class CustomerController {
         return result;
     }
 
+    /** Registra uma alteração associada ao usuário autenticado para processamento posterior. */
     @PutMapping("/{id}")
     @ResponseStatus(HttpStatus.OK)
     CustomerOperations.SubmissionResponse update(@PathVariable @Positive long id,
@@ -55,12 +60,14 @@ class CustomerController {
         return result;
     }
 
+    /** Consulta apenas uma operação pertencente ao subject autenticado. */
     @GetMapping("/operations/{operationId}")
     CustomerOperations.OperationResponse operation(@PathVariable java.util.UUID operationId,
                                                      @AuthenticationPrincipal Jwt jwt) {
         return operations.get(operationId, jwt.getSubject());
     }
 
+    /** Lista clientes por página, normalizando o status para aceitar diferentes capitalizações. */
     @GetMapping
     CustomerService.CustomerPage list(@RequestParam(required = false) String status,
                                       @RequestParam(defaultValue = "1") @Positive int pagina) {
@@ -69,13 +76,14 @@ class CustomerController {
         }
         CustomerStatus parsed;
         try {
-            parsed = CustomerStatus.valueOf(status);
+            parsed = CustomerStatus.valueOf(status.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException ex) {
             throw new CustomerException("DADOS_INVALIDOS", 400);
         }
         return service.list(parsed, pagina);
     }
 
+    /** Consulta um cliente pelo CPF validado sem colocá-lo na URL. */
     @PostMapping("/consultas")
     Customer findByCpf(@Valid @RequestBody CustomerRequests.Lookup request) {
         return service.findByCpf(request.cpf());

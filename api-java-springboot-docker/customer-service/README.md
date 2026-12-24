@@ -76,7 +76,9 @@ nao sao registrados; rotas nao identificadas usam `/customers/[unknown]`.
 CPF e telefone sao strings de 11 digitos ASCII (telefone inclui DDD); nome nao
 vazio tem ate 50 caracteres; sexo aceita apenas `Feminino` ou `Masculino`, com
 essas letras maiusculas e minusculas; data usa `dd/MM/yyyy`; status
-aceita somente `ATIVO` ou `INATIVO`. Campos desconhecidos sao rejeitados.
+aceita somente `ATIVO` ou `INATIVO`, sem distinguir maiusculas de minusculas;
+no filtro de consulta, espacos nas extremidades sao ignorados. O status e
+armazenado em maiusculas. Campos desconhecidos sao rejeitados.
 Cadastros existentes e operacoes pendentes anteriores mantem seus valores originais.
 Requisicoes invalidas retornam 400 `DADOS_INVALIDOS`. `id` e `dataCriacao` sao
 gerados pelo banco. CPF duplicado inclui cliente inativo e e protegido pela

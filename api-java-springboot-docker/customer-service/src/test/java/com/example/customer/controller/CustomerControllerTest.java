@@ -4,6 +4,8 @@ import com.example.customer.config.SecurityConfig;
 import com.example.customer.audit.CustomerAudit;
 import com.example.customer.service.CustomerService;
 import com.example.customer.service.CustomerOperations;
+import com.example.customer.model.CustomerStatus;
+import com.example.customer.dto.CustomerRequests;
 import com.example.customer.exception.SubmissionUncertainException;
 import com.example.customer.logging.CustomerRequestLoggingFilter;
 import ch.qos.logback.classic.Logger;
@@ -113,6 +115,26 @@ class CustomerControllerTest {
         verify(service).list(null, 1);
 
         mvc.perform(get("/customers").param("pagina", "0").header("Authorization", "Bearer valid"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void normalizesStatusInQueriesAndUpdates() throws Exception {
+        when(service.list(CustomerStatus.ATIVO, 1))
+                .thenReturn(new CustomerService.CustomerPage(0, 1, java.util.List.of()));
+        when(operations.submit(eq("UPDATE"), eq(42L), any(), eq("user")))
+                .thenReturn(new CustomerOperations.SubmissionResponse(42L, "ok", UUID.randomUUID()));
+
+        mvc.perform(get("/customers").param("status", " aTiVo ").header("Authorization", "Bearer valid"))
+                .andExpect(status().isOk());
+        verify(service).list(CustomerStatus.ATIVO, 1);
+        mvc.perform(put("/customers/42").header("Authorization", "Bearer valid")
+                        .contentType(MediaType.APPLICATION_JSON).content(UPDATE.replace("INATIVO", "inativo")))
+                .andExpect(status().isOk());
+        verify(operations).submit(eq("UPDATE"), eq(42L),
+                argThat(request -> request instanceof CustomerRequests.Update update
+                        && update.status() == CustomerStatus.INATIVO), eq("user"));
+        mvc.perform(get("/customers").param("status", "invalido").header("Authorization", "Bearer valid"))
                 .andExpect(status().isBadRequest());
     }
 

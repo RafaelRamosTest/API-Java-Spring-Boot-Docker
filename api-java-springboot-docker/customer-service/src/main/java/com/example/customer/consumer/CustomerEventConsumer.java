@@ -13,6 +13,7 @@ import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.messaging.handler.annotation.Header;
 import org.springframework.stereotype.Component;
 
+/** Recebe eventos Kafka para executar operações de clientes registradas anteriormente. */
 @Component
 class CustomerEventConsumer {
     private static final Logger log = LoggerFactory.getLogger(CustomerEventConsumer.class);
@@ -20,12 +21,14 @@ class CustomerEventConsumer {
     private final CustomerCipher cipher;
     private final ObjectMapper json;
 
+    /** Recebe os componentes de processamento, decifragem e leitura dos eventos. */
     CustomerEventConsumer(CustomerOperations operations, CustomerCipher cipher, ObjectMapper json) {
         this.operations = operations;
         this.cipher = cipher;
         this.json = json;
     }
 
+    /** Valida chave e conteúdo do evento antes de processá-lo, sem registrar dados pessoais nos erros. */
     @KafkaListener(topics = "${app.customer.kafka.topic}")
     void consume(String message, @Header(name = KafkaHeaders.RECEIVED_KEY, required = false) String key) {
         UUID id;

@@ -21,6 +21,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.servlet.HandlerMapping;
 
+/** Registra e audita requisições de clientes sem incluir URLs com dados pessoais ou corpos. */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class CustomerRequestLoggingFilter extends OncePerRequestFilter {
@@ -29,16 +30,19 @@ public class CustomerRequestLoggingFilter extends OncePerRequestFilter {
     private static final String UNKNOWN_ROUTE = "/customers/[unknown]";
     private final CustomerAudit audit;
 
+    /** Recebe o serviço que armazena a auditoria HTTP. */
     public CustomerRequestLoggingFilter(CustomerAudit audit) {
         this.audit = audit;
     }
 
+    /** Restringe o filtro às rotas de clientes para não auditar outras partes da aplicação. */
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI().substring(request.getContextPath().length());
         return !path.equals("/customers") && !path.startsWith("/customers/");
     }
 
+    /** Mede a requisição e registra seu resultado mesmo quando o processamento falha. */
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
@@ -78,6 +82,7 @@ public class CustomerRequestLoggingFilter extends OncePerRequestFilter {
         }
     }
 
+    /** Usa apenas rotas seguras conhecidas quando não há padrão de controller disponível. */
     private static String fallbackRoute(HttpServletRequest request) {
         String path = request.getRequestURI().substring(request.getContextPath().length());
         return switch (path) {
@@ -86,6 +91,7 @@ public class CustomerRequestLoggingFilter extends OncePerRequestFilter {
         };
     }
 
+    /** Classifica o evento para facilitar a consulta posterior à auditoria. */
     private static String eventType(String method, String route) {
         if ("GET".equals(method) || "HEAD".equals(method) || "/customers/consultas".equals(route)) {
             return "READ";

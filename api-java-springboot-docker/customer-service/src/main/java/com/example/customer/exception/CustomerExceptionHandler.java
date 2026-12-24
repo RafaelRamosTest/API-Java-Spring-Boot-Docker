@@ -16,15 +16,19 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.transaction.TransactionException;
 
+/** Converte falhas de clientes em respostas HTTP, sem expor detalhes internos do banco. */
 @RestControllerAdvice
 class CustomerExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(CustomerExceptionHandler.class);
 
+    /** Estrutura comum para erros de negócio e de infraestrutura. */
     record ErrorResponse(String codigo, String mensagem, Boolean gravacaoConfirmada, Long customerId) {
     }
 
+    /** Mensagem retornada quando um campo da requisição é inválido. */
     record ValidationErrorResponse(String mensagem) {}
 
+    /** Traduz códigos de negócio em mensagens estáveis para o cliente da API. */
     @ExceptionHandler(CustomerException.class)
     ResponseEntity<ErrorResponse> customer(CustomerException ex) {
         String message = switch (ex.code()) {
@@ -37,8 +41,10 @@ class CustomerExceptionHandler {
         return ResponseEntity.status(ex.status()).body(new ErrorResponse(ex.code(), message, null, null));
     }
 
+    /** Inclui o endereço de consulta quando a aceitação da operação é incerta. */
     record UncertainResponse(String codigo, String mensagem, java.util.UUID operationId, String consulta) {}
 
+    /** Retorna o ID da operação incerta para permitir consulta antes de uma nova tentativa. */
     @ExceptionHandler(SubmissionUncertainException.class)
     ResponseEntity<UncertainResponse> uncertain(SubmissionUncertainException ex, HttpServletRequest request) {
         request.setAttribute(CustomerAuditContext.OPERATION_ID, ex.operationId());
@@ -48,6 +54,7 @@ class CustomerExceptionHandler {
                 ex.operationId(), "/customers/operations/" + ex.operationId()));
     }
 
+    /** Diferencia falha de auditoria após gravação confirmada daquela ocorrida numa consulta. */
     @ExceptionHandler(AuditUnavailableException.class)
     ResponseEntity<ErrorResponse> audit(AuditUnavailableException ex) {
         log.error("Customer audit unavailable; committed={}", ex.committed());
@@ -58,6 +65,7 @@ class CustomerExceptionHandler {
                 .body(new ErrorResponse("AUDITORIA_INDISPONIVEL", message, ex.committed(), ex.customerId()));
     }
 
+    /** Identifica o campo inválido para retornar uma mensagem de validação compreensível. */
     @ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class,
             MethodArgumentTypeMismatchException.class, ConstraintViolationException.class})
     ResponseEntity<ValidationErrorResponse> invalid(Exception ex) {
@@ -87,6 +95,7 @@ class CustomerExceptionHandler {
         return ResponseEntity.badRequest().body(new ValidationErrorResponse(message));
     }
 
+    /** Procura na cadeia de causas o campo JSON responsável pela falha de leitura. */
     private static String jsonField(Throwable ex) {
         for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
             if (cause instanceof JsonMappingException mapping && !mapping.getPath().isEmpty()) {
@@ -96,6 +105,7 @@ class CustomerExceptionHandler {
         return null;
     }
 
+    /** Sinaliza indisponibilidade sem afirmar que uma gravação incerta foi desfeita. */
     @ExceptionHandler({DataAccessException.class, TransactionException.class})
     ResponseEntity<ErrorResponse> database(RuntimeException ex) {
         log.error("Customer database operation failed");

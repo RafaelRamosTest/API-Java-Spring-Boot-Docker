@@ -11,12 +11,14 @@ import javax.crypto.spec.SecretKeySpec;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+/** Protege dados de clientes no cache e nos eventos e gera identificadores de cache para CPF. */
 @Component
 public class CustomerCipher {
     private final SecretKeySpec key;
     private final SecretKeySpec cacheKey;
     private final SecureRandom random = new SecureRandom();
 
+    /** Valida a chave configurada e prepara uma chave separada para identificar CPFs no cache. */
     public CustomerCipher(@Value("${app.customer.crypto-key}") String encodedKey) {
         byte[] bytes;
         try {
@@ -32,10 +34,12 @@ public class CustomerCipher {
                 "customer-cache-cpf-key:v1"), "HmacSHA256");
     }
 
+    /** Gera uma chave determinística para localizar o CPF sem incluí-lo em texto aberto no Redis. */
     public String cacheCpfKey(String cpf) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(hmac(cacheKey, cpf));
     }
 
+    /** Calcula o HMAC usado na derivação da chave e no identificador de CPF. */
     private static byte[] hmac(SecretKeySpec secret, String value) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
@@ -46,6 +50,7 @@ public class CustomerCipher {
         }
     }
 
+    /** Cifra e autentica o conteúdo com um nonce aleatório e o contexto associado à operação. */
     public String encrypt(String plaintext, String context) {
         byte[] nonce = new byte[12];
         random.nextBytes(nonce);
@@ -63,6 +68,7 @@ public class CustomerCipher {
         }
     }
 
+    /** Decifra o conteúdo somente se a autenticação e o contexto corresponderem aos originais. */
     public String decrypt(String encoded, String context) {
         try {
             byte[] bytes = Base64.getDecoder().decode(encoded);

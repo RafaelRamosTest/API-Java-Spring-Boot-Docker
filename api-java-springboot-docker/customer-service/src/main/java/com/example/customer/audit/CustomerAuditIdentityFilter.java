@@ -10,7 +10,9 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.filter.OncePerRequestFilter;
 
+/** Disponibiliza à auditoria a identidade obtida após a autenticação JWT. */
 public class CustomerAuditIdentityFilter extends OncePerRequestFilter {
+    /** Copia o subject autenticado para a requisição e continua a cadeia de filtros. */
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
