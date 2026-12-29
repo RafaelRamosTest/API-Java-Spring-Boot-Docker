@@ -29,7 +29,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /** Verifica a documentação gerada e as regras de acesso sem serviços externos. */
 @SpringBootTest(classes = OpenApiIntegrationTest.TestApplication.class,
-        properties = {"AUTH0_DOMAIN=auth.example.com", "AUTH0_AUDIENCE=activity-api"})
+        properties = {"AUTH0_DOMAIN=auth.example.com", "AUTH0_AUDIENCE=activity-api",
+                "server.address=127.0.0.1"})
 @AutoConfigureMockMvc
 @ActiveProfiles("local")
 class OpenApiIntegrationTest {

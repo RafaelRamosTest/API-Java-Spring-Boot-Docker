@@ -544,12 +544,14 @@ teste das integrações externas. Ao alterar o formato público, revise os exemp
 ### Integração contínua
 
 O GitHub Actions compila o projeto com Java 17 e executa os testes Maven a cada push e pull
-request. O workflow também executa testes HTTP isolados com dependências simuladas; o teste
+request, em jobs paralelos e independentes para `activity-service` e `customer-service`.
+O workflow também executa testes HTTP isolados com dependências simuladas; o teste
 opcional que exige um Redis externo não é ativado na CI. A execução não exige credenciais reais
-do Auth0 nem serviços Docker. Para reproduzir na raiz do projeto:
+do Auth0 nem serviços Docker. Para reproduzir cada job na raiz do projeto:
 
 ```powershell
-mvn --batch-mode --no-transfer-progress clean verify
+mvn --batch-mode --no-transfer-progress -pl activity-service -am clean verify
+mvn --batch-mode --no-transfer-progress -pl customer-service -am clean verify
 ```
 
 ### Cache das consultas
